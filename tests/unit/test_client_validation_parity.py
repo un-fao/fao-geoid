@@ -93,6 +93,13 @@ _WKT = {
     "linestring": "LINESTRING (0 0, 1 1)",
     "ewkt": "SRID=4326;POINT (1 2)",
     "garbage": "not wkt at all",
+    "type_prefix": "POINTS (1 2)",
+    "nul_tail": "POINT (1 2)\x00 trailing",
+    "control_tail": "POINT (1 2)\x1c",
+    "trailing_geometry": "POINT (1 2), (3 4)",
+    "multipoint_z_nan": "MULTIPOINT Z (0 0 NaN, 1 1 NaN)",
+    "digit_separator": "POINT (1 2 3_0)",
+    "trailing_newline": "POINT (1 2)\n",
 }
 
 

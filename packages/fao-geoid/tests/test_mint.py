@@ -87,14 +87,18 @@ def test_invalid_geometry_error_is_a_value_error():
         ("MULTIPOINT Z (0 0 NaN, 1 1 NaN)", "3D \\(Z\\)"),  # GEOS infers XY here
         ("MULTIPOINT (0 0 NaN, 1 1 NaN)", "3D \\(Z\\)"),
         ("POINTS (1 2)", "unknown geometry type"),  # GEOS matches type names by prefix
-        ("POINT (1 2)\x00 trailing", "NUL"),
+        ("POINT (1 2)\x00 trailing", "control character"),  # GEOS stops at the NUL
+        ("POINT (1 2)\x1c", "control character"),  # Python strips it, GEOS does not
         ("POINT (1 2), (3 4)", "after the geometry"),  # GEOS < 3.12 ignores the tail
         ("POINT (1 2 metres)", "non-numeric"),
+        ("POINT (1 2 3_0)", "non-numeric"),  # float() accepts digit separators
+        ("POINT (0x10 2)", "non-numeric"),
+        ("POINT EMPTY", "empty"),
         ("LINESTRING (0 0, 1 NaN)", "finite"),
     ],
 )
 def test_mint_of_wkt_rejects_what_the_server_decoder_rejects(wkt, message):
-    pytest.importorskip("shapely")
+    # No shapely skip: the text check runs before shapely is imported.
     with pytest.raises(InvalidGeometryError, match=message):
         mint(wkt)
 
