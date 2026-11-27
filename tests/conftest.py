@@ -166,6 +166,7 @@ def live_server(_migrated):
             "GEOID_OIDC_JWKS_URL",
             "GEOID_ENVIRONMENT",
             "GEOID_BULK_MAX_FEATURES",
+            "GEOID_BULK_RESOLVE_MAX_GEOIDS",
         ):
             patch.delenv(key, raising=False)
         patch.setattr(geoid.deps, "get_jwks_client", lambda: None)

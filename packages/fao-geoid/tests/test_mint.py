@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
 from decimal import Decimal
 from uuid import UUID
 
@@ -186,3 +188,15 @@ def test_mint_many_rejects_a_single_input(values):
 def test_mint_many_rejects_an_unknown_errors_mode():
     with pytest.raises(ValueError, match="errors must be"):
         mint_many([], errors="ignore")
+
+
+def test_star_import_works_without_the_http_extra():
+    code = (
+        "import sys; sys.modules['httpx'] = None\n"
+        "from fao_geoid import *\n"
+        "square = {'type': 'Polygon', 'coordinates': [[[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]]]}\n"
+        "print(mint(square))\n"
+    )
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == str(UNIT_SQUARE_GEOID)
