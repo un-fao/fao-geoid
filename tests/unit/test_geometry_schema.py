@@ -322,9 +322,8 @@ def test_rejects_3d_wkt_string():
 
 def test_rejects_wkt_measured_point_m():
     # A measured (M) coordinate must be rejected, not silently dropped: dropping M
-    # would mint POINT(1 2) — the silent-merge ADR-006 forbids. Today shapely
-    # surfaces M as a 3rd ordinate that the 2D-only check trips; this test pins the
-    # REJECTION outcome so a future shapely that *drops* M fails loudly here.
+    # would mint POINT(1 2) — the silent-merge ADR-006 forbids. The WKT codec checks
+    # has_m before mapping(); this pins the REJECTION outcome at the schema.
     with pytest.raises(ValidationError):
         PlaceCreate.model_validate(_wkt_feature("POINT M (1 2 3)"))
 
@@ -332,6 +331,14 @@ def test_rejects_wkt_measured_point_m():
 def test_rejects_wkt_point_zm():
     with pytest.raises(ValidationError):
         PlaceCreate.model_validate(_wkt_feature("POINT ZM (1 2 3 4)"))
+
+
+@pytest.mark.parametrize(
+    "wkt", ["CIRCULARSTRING(0 0,1 1,2 0)", "MULTIPOINT (EMPTY, (2 3))", "POINT Z (0 0 NaN)"]
+)
+def test_rejects_undecodable_wkt_as_a_validation_error(wkt):
+    with pytest.raises(ValidationError):
+        PlaceCreate.model_validate(_wkt_feature(wkt))
 
 
 @pytest.mark.parametrize(

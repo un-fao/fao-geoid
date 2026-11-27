@@ -233,6 +233,27 @@ async def test_bulk_accepts_wkt_string_geometry(client):
     assert (await client.get(f"/{wkt_geoid}")).status_code == 200
 
 
+@pytest.mark.parametrize(
+    "wkt",
+    [
+        "CIRCULARSTRING(0 0,1 1,2 0)",
+        "MULTIPOINT (EMPTY, (2 3))",
+        "POINT Z (0 0 NaN)",
+        "GEOMETRYCOLLECTION (MULTIPOINT (EMPTY, (2 3)))",
+        "GEOMETRYCOLLECTION (CIRCULARSTRING (0 0, 1 1, 2 0))",
+    ],
+)
+async def test_bulk_rejects_undecodable_wkt_row_and_keeps_its_neighbours(client, wkt):
+    bad = {"type": "Feature", "geometry": wkt, "properties": {}}
+    resp = await client.post(_BULK, json=_fc(_square(60, 60), bad, _square(62, 62)))
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["summary"] == {"received": 3, "accepted": 2, "rejected": 1}
+    assert [a["index"] for a in body["accepted"]] == [0, 2]
+    assert body["rejected"][0]["index"] == 1
+    assert body["rejected"][0]["reason"] == "schema_invalid"
+
+
 async def test_bulk_external_id_conflict_mid_batch_recovers(client, ext_collection):
     # [ext-X, ext-X dup, fresh]: the middle abort rolls back only its SAVEPOINT, so
     # the batch RECOVERS and the LATER feature still mints — pins abort-then-recover

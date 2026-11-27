@@ -21,8 +21,8 @@ dependencies = [
     "geojson-pydantic>=2.1,<2.2",
     "pydantic>=2.9",
     "pydantic-settings>=2.6",
-    # Geometry (WKT vendor-extension codec)
-    "shapely>=2.0",
+    # Geometry (WKT vendor-extension codec; 2.1 adds has_m)
+    "shapely>=2.1",
 ]
 
 [project.optional-dependencies]

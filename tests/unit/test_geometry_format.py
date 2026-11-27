@@ -45,11 +45,68 @@ def test_decode_wkt_multipolygon_to_geojson_dict():
     assert result["type"] == "MultiPolygon"
 
 
-def test_decode_wkt_3d_keeps_z_ordinate():
-    # WKT/GeoJSON symmetry: geojson-pydantic accepts Position3D, so Z is preserved.
-    result = decode_geometry("POLYGON Z ((0 0 1,1 0 1,1 1 1,0 1 1,0 0 1))")
-    assert result["type"] == "Polygon"
-    assert result["coordinates"][0][0] == (0.0, 0.0, 1.0)
+@pytest.mark.parametrize(
+    "wkt",
+    [
+        "POLYGON Z ((0 0 1,1 0 1,1 1 1,0 1 1,0 0 1))",
+        "POINT Z (0 0 NaN)",
+        "POINT ZM (1 2 3 4)",
+        # GEOS infers XY for these NaN third ordinates, so only the text shows them.
+        "MULTIPOINT Z (0 0 NaN, 1 1 NaN)",
+        "MULTIPOINT ZM (0 0 NaN NaN, 1 1 NaN NaN)",
+        "MULTIPOINT (0 0 NaN, 1 1 NaN)",
+        "MULTIPOINT Z EMPTY",
+    ],
+)
+def test_decode_rejects_z_wkt_with_the_2d_only_message(wkt):
+    with pytest.raises(ValueError, match=r"3D \(Z\) coordinates are not supported"):
+        decode_geometry(wkt)
+
+
+def test_decode_rejects_measured_wkt_with_the_measured_message():
+    with pytest.raises(ValueError, match=r"measured \(M\) coordinates are not supported"):
+        decode_geometry("POINT M (1 2 3)")
+
+
+@pytest.mark.parametrize(
+    "wkt",
+    ["CIRCULARSTRING(0 0,1 1,2 0)", "CURVEPOLYGON(CIRCULARSTRING(0 0,1 1,2 0,1 -1,0 0))"],
+)
+def test_decode_rejects_curved_wkt_as_invalid(wkt):
+    with pytest.raises(ValueError, match="invalid WKT geometry"):
+        decode_geometry(wkt)
+
+
+@pytest.mark.parametrize(
+    "wkt",
+    [
+        "MULTIPOINT (EMPTY, (2 3))",
+        "MULTIPOINT ((2 3), EMPTY)",
+        "MULTIPOLYGON (EMPTY, ((0 0,1 0,1 1,0 1,0 0)))",
+    ],
+)
+def test_decode_rejects_multi_geometry_with_an_empty_member(wkt):
+    with pytest.raises(ValueError, match="empty member"):
+        decode_geometry(wkt)
+
+
+@pytest.mark.parametrize(
+    ("wkt", "message"),
+    [
+        ("POINTS (1 2)", "unknown geometry type"),  # GEOS matches type names by prefix
+        ("POINT (1 2)\x00 trailing", "NUL"),  # GEOS reads up to the NUL only
+        ("POINT (NaN NaN)", "finite"),
+        ("LINESTRING (0 0, 1 NaN)", "finite"),  # NaN would break the 422 body
+        ("POLYGON ((0 0, 1 0, 1 inf, 0 0))", "finite"),
+    ],
+)
+def test_decode_rejects_wkt_text_geos_would_misread(wkt, message):
+    with pytest.raises(ValueError, match=message):
+        decode_geometry(wkt)
+
+
+def test_decode_accepts_lowercase_and_scientific_notation():
+    assert decode_geometry("point (1e-1 -2.5E0)") == {"type": "Point", "coordinates": (0.1, -2.5)}
 
 
 def test_decode_rejects_ewkt():
@@ -67,12 +124,23 @@ def test_decode_rejects_garbage_string():
         decode_geometry("not wkt at all")
 
 
-def test_decode_geometrycollection_succeeds_at_codec_level():
-    # The codec parses any valid WKT; unsupported types (lines, GeometryCollection)
-    # are rejected one layer up by the schema's SupportedGeometry discriminator,
-    # not here — keeping the codec format-only and the rejection uniform with GeoJSON.
-    result = decode_geometry("GEOMETRYCOLLECTION(POINT(1 2))")
-    assert result["type"] == "GeometryCollection"
+def test_decode_linestring_succeeds_at_codec_level():
+    # Lines are rejected one layer up by the schema's SupportedGeometry
+    # discriminator, uniform with a GeoJSON line.
+    assert decode_geometry("LINESTRING (0 0, 1 1)")["type"] == "LineString"
+
+
+@pytest.mark.parametrize(
+    "wkt",
+    [
+        "GEOMETRYCOLLECTION(POINT(1 2))",
+        "GEOMETRYCOLLECTION (MULTIPOINT (EMPTY, (2 3)))",
+        "GEOMETRYCOLLECTION (CIRCULARSTRING (0 0, 1 1, 2 0))",
+    ],
+)
+def test_decode_rejects_geometrycollection(wkt):
+    with pytest.raises(ValueError, match="unsupported geometry type: GeometryCollection"):
+        decode_geometry(wkt)
 
 
 @pytest.mark.parametrize("bad", [None, 123, 4.5, ["POLYGON"]])

@@ -12,7 +12,7 @@ from geojson_pydantic import Feature
 from geojson_pydantic.geometries import MultiPoint, MultiPolygon, Point, Polygon
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from geoid.domain.geometry_format import decode_geometry
+from geoid.domain.geometry_format import TWO_D_ONLY_MESSAGE, decode_geometry
 from geoid.domain.geometry_identity import DegenerateGeometryError, canonical_bytes
 from geoid.domain.identifiers import derive_identifiers
 from geoid.schemas.ogc import FeatureModel
@@ -122,10 +122,7 @@ class PlaceCreate(Feature[SupportedGeometry, dict[str, Any] | None]):
             # geoid. Reject here with a clear message; ck_place_geom_not_empty backstops.
             raise ValueError("geometry is empty: it carries no coordinates")
         if _has_z(self.geometry.coordinates):
-            raise ValueError(
-                "3D (Z) coordinates are not supported: GeoID is 2D-only "
-                "(strip the altitude/elevation ordinate and resubmit)"
-            )
+            raise ValueError(TWO_D_ONLY_MESSAGE)
         for lon, lat in positions:
             if not (_LON_MIN <= lon <= _LON_MAX) or not (_LAT_MIN <= lat <= _LAT_MAX):
                 raise ValueError(

@@ -18,6 +18,8 @@ EPSG:4326, never reprojected, matching the no-transform contract; EWKT is reject
 
 from __future__ import annotations
 
+import math
+import re
 from enum import StrEnum
 from typing import Protocol
 
@@ -32,7 +34,67 @@ class GeometryFormat(StrEnum):
 
 
 GEOJSON_MEDIA_TYPE = "application/geo+json"
+
+TWO_D_ONLY_MESSAGE = (
+    "3D (Z) coordinates are not supported: GeoID is 2D-only "
+    "(strip the altitude/elevation ordinate and resubmit)"
+)
+MEASURED_MESSAGE = (
+    "measured (M) coordinates are not supported: GeoID is 2D-only "
+    "(resubmit the XY coordinates only)"
+)
 WKT_MEDIA_TYPE = "text/plain"
+
+# The linear OGC types GEOS can map to GeoJSON. Curved types, and GeometryCollection
+# (handled separately), are rejected by name before GEOS sees the text.
+_WKT_TYPES = frozenset(
+    {"POINT", "LINESTRING", "POLYGON", "MULTIPOINT", "MULTILINESTRING", "MULTIPOLYGON"}
+)
+_WKT_DELIMITERS = re.compile(r"[(),]")
+
+
+def _check_wkt_text(raw: str) -> None:
+    """Reject WKT that GEOS would silently misread, from the text alone.
+
+    GEOS matches type names by prefix (``POINTS`` reads as ``POINT``), stops at a
+    NUL, and infers XY for a point whose third ordinate is NaN, so a declared or
+    implicit Z/M dimension can vanish before ``has_z`` could see it. Checking the
+    text also needs no GEOS-version-dependent ``has_m``.
+    """
+    if "\x00" in raw:
+        raise ValueError("invalid WKT geometry: the text contains a NUL character")
+    head, has_body, body = raw.partition("(")
+    words = head.upper().split()
+    kind = words[0] if words else ""
+    if kind == "GEOMETRYCOLLECTION":
+        raise ValueError("unsupported geometry type: GeometryCollection")
+    if kind not in _WKT_TYPES:
+        raise ValueError(f"invalid WKT geometry: unknown geometry type {kind or head!r}")
+    modifiers = [word for word in words[1:] if word != "EMPTY"]
+    if modifiers == ["M"]:
+        raise ValueError(MEASURED_MESSAGE)
+    if modifiers in (["Z"], ["ZM"]):
+        raise ValueError(TWO_D_ONLY_MESSAGE)
+    if modifiers or (not has_body and words[1:] != ["EMPTY"]):
+        raise ValueError(f"invalid WKT geometry: unexpected {head.strip()!r}")
+    for chunk in _WKT_DELIMITERS.split(body):
+        ordinates = chunk.split()
+        if not ordinates:
+            continue
+        if [word.upper() for word in ordinates] == ["EMPTY"]:
+            raise ValueError("invalid WKT geometry: a multi-geometry has an empty member")
+        if len(ordinates) in (3, 4):
+            raise ValueError(TWO_D_ONLY_MESSAGE)
+        if len(ordinates) != 2:
+            raise ValueError(f"invalid WKT geometry: expected 'x y', got {chunk.strip()!r}")
+        try:
+            is_finite = all(math.isfinite(float(value)) for value in ordinates)
+        except ValueError:
+            raise ValueError(
+                f"invalid WKT geometry: non-numeric coordinate {chunk.strip()!r}"
+            ) from None
+        if not is_finite:
+            raise ValueError("invalid WKT geometry: coordinates must be finite numbers")
 
 
 class GeometryCodec(Protocol):
@@ -62,24 +124,27 @@ class GeoJsonCodec:
 class WktCodec:
     """Well-Known Text codec, pivoting on shapely.
 
-    ``decode`` keeps any Z ordinate (3D WKT) for format fidelity — the codec is a
-    faithful WKT↔GeoJSON converter and does not mutate coordinates. Z is then
-    **rejected one layer up by the schema's 2D-only validator** (``_has_z`` in
-    ``schemas/place``), uniform for WKT and GeoJSON, so no Z reaches the DB.
+    ``decode`` checks the text first (``_check_wkt_text``): unknown or curved type
+    names, a GeometryCollection, any Z or M dimension, EMPTY members (``mapping()``
+    cannot convert them), non-finite coordinates and NUL characters are rejected
+    before GEOS parses, so its lenient reader cannot change what was submitted.
+    Every rejection is a ``ValueError``, so it answers 422 on a single POST and
+    ``schema_invalid`` on a bulk row.
     Point/MultiPoint/Polygon/MultiPolygon decode to a dict the schema accepts; an
-    unsupported but parseable input (LineString, MultiLineString,
-    GeometryCollection) decodes to a dict and is then rejected by the schema's
-    supported-geometry discriminator, uniform with a GeoJSON line.
+    unsupported but parseable line (LineString, MultiLineString) decodes to a dict
+    and is then rejected by the schema's supported-geometry discriminator, uniform
+    with a GeoJSON line.
     """
 
     def decode(self, raw: dict | str) -> dict:
         if not isinstance(raw, str):
             raise ValueError("WKT geometry must be a string")
+        _check_wkt_text(raw)
         try:
-            return mapping(from_wkt(raw))
-        except GEOSException as exc:
-            # Malformed / EWKT (SRID=...) / non-WKT garbage all fail to parse here.
+            geometry = from_wkt(raw)
+        except (GEOSException, NotImplementedError) as exc:
             raise ValueError(f"invalid WKT geometry: {exc}") from exc
+        return mapping(geometry)
 
     def encode(self, geojson_geometry: dict) -> str:
         try:
