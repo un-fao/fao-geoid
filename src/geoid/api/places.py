@@ -279,7 +279,9 @@ router.include_router(
 )
 async def resolve_geoids(
     body: ResolveRequest,
-    session: AsyncSession = Depends(get_session, scope="function"),
+    # Read-only: the request scope commits after the reply, keeping that round trip
+    # off the public lookup path.
+    session: AsyncSession = Depends(get_session),
     settings: Settings = Depends(get_settings),
 ) -> ResolveResponse:
     # Authentication-invariant like GET /{geoid}: no principal dependency, so the
@@ -310,7 +312,9 @@ async def resolve_geoid(
     response: Response,
     fmt: GeometryFormat = Depends(output_format),
     if_none_match: str | None = Header(default=None, include_in_schema=False),
-    session: AsyncSession = Depends(get_session, scope="function"),
+    # Read-only: the request scope commits after the reply, keeping that round trip
+    # off the public lookup path.
+    session: AsyncSession = Depends(get_session),
     settings: Settings = Depends(get_settings),
 ) -> FeatureModel | WKTResponse | Response:
     # This public operation is authentication-invariant: Authorization is not a

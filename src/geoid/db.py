@@ -78,7 +78,9 @@ async def get_session() -> AsyncIterator[AsyncSession]:
 
     Declare it as ``Depends(get_session, scope="function")``. The default request
     scope runs this teardown after the response is sent, so a failed commit would
-    follow a 201 the client already received; function scope commits first.
+    follow a 201 the client already received; function scope commits first. The
+    read-only public resolvers (``GET /{geoid}``, ``POST /bulk_resolve``) keep the
+    request scope, so their no-op commit stays off the response path.
     """
     sessionmaker = get_sessionmaker()
     async with sessionmaker() as session:
