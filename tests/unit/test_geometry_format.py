@@ -12,7 +12,6 @@ import time
 import pytest
 
 from geoid.domain.geometry_format import (
-    _WKT_NUMBER,
     GeometryFormat,
     _check_wkt_text,
     decode_geometry,
@@ -119,7 +118,9 @@ def test_decode_rejects_wkt_text_geos_would_misread(wkt, message):
         ("POINT (1 2))", "after the geometry"),
         ("POLYGON ((10 10, 11", "unbalanced"),
         ("POINT (1 2 metres)", "non-numeric"),  # not the altitude message
-        ("POINT (1 2 3_0)", "non-numeric"),  # float() accepts underscores, GEOS does not
+        ("POINT (-Inf 0)", "finite"),
+        ("POINT (1 2 infinity)", "3D \\(Z\\)"),  # a number, so a dimension
+        ("POINT (1 2 3_0)", "non-numeric"),  # float() accepts underscores, GeoID does not
         ("POINT (1 2)\x1c", "control character"),  # Python strips it, GEOS does not
         ("POINT EMPTY", "empty"),  # shapely 2.0 cannot map an empty point
         ("MULTIPOLYGON EMPTY", "empty"),
@@ -131,24 +132,23 @@ def test_wkt_text_check_rejects_without_relying_on_geos(wkt, message):
         _check_wkt_text(wkt)
 
 
-def test_wkt_text_check_rejects_a_long_malformed_coordinate_in_linear_time():
-    started = time.perf_counter()
+def test_wkt_text_check_rejects_a_long_malformed_coordinate_quickly():
+    # CPU time, not wall time: a descheduled worker must not fail a correct check.
+    started = time.thread_time()
     with pytest.raises(ValueError, match="non-numeric"):
         _check_wkt_text(f"POINT (1 {'9' * 100_000}x)")
-    assert time.perf_counter() - started < 1.0
+    assert time.thread_time() - started < 1.0
 
 
-@pytest.mark.parametrize(
-    "value",
-    ["1", "-1.", ".5", "+1e5", "1.5E-3", "nan", "-Inf", "infinity"],
-)
-def test_wkt_number_accepts_the_forms_geos_reads(value):
-    assert _WKT_NUMBER.fullmatch(value)
+@pytest.mark.parametrize("value", ["1", "-1.", ".5", "+1e5", "1.5E-3"])
+def test_wkt_text_check_accepts_decimal_numbers(value):
+    _check_wkt_text(f"POINT ({value} 0)")
 
 
 @pytest.mark.parametrize("value", ["3_0", "1.2.3", "e5", ".", "1e", "+", "0x10"])
-def test_wkt_number_rejects_what_geos_reads_as_a_word(value):
-    assert not _WKT_NUMBER.fullmatch(value)
+def test_wkt_text_check_accepts_only_decimal_numbers(value):
+    with pytest.raises(ValueError, match="non-numeric"):
+        _check_wkt_text(f"POINT ({value} 0)")
 
 
 def test_decode_accepts_lowercase_and_scientific_notation():

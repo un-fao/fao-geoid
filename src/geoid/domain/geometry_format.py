@@ -54,13 +54,6 @@ _WKT_CHUNKS = re.compile(r"[^(),]+")
 _WKT_PARENS = re.compile(r"[()]")
 # Python treats these as whitespace (or GEOS stops at them); GEOS's tokenizer does not.
 _WKT_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
-# A number as GEOS's tokenizer reads one (no "_" digit separators); NaN and infinity are
-# matched so a non-finite third ordinate is still reported as a dimension. Each string has
-# at most one parse, so a long malformed token fails in linear time.
-_WKT_NUMBER = re.compile(
-    r"[+-]?(?:(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?|nan|inf(?:inity)?)",
-    re.IGNORECASE,
-)
 
 
 def _check_wkt_text(raw: str) -> None:
@@ -111,11 +104,18 @@ def _check_wkt_text(raw: str) -> None:
             raise ValueError("invalid WKT geometry: a multi-geometry has an empty member")
         if len(ordinates) not in (2, 3, 4):
             raise ValueError(f"invalid WKT geometry: expected 'x y', got {text!r}")
-        if not all(_WKT_NUMBER.fullmatch(value) for value in ordinates):
+        # Decimal numbers only: on this ASCII, whitespace-split text, float() reads exactly
+        # that apart from "_" digit separators. NaN and infinity convert, so a non-finite
+        # third ordinate is still reported as a dimension.
+        if "_" in text:
             raise ValueError(f"invalid WKT geometry: non-numeric coordinate {text!r}")
-        if len(ordinates) != 2:
+        try:
+            values = [float(value) for value in ordinates]
+        except ValueError:
+            raise ValueError(f"invalid WKT geometry: non-numeric coordinate {text!r}") from None
+        if len(values) != 2:
             raise ValueError(TWO_D_ONLY_MESSAGE)
-        if not all(math.isfinite(float(value)) for value in ordinates):
+        if not all(math.isfinite(value) for value in values):
             raise ValueError("invalid WKT geometry: coordinates must be finite numbers")
 
 
