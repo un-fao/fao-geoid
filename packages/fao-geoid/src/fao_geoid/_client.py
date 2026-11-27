@@ -69,15 +69,21 @@ class Client:
             raise ValueError(f"chunk_size must be between 1 and {MAX_CHUNK_SIZE}, got {chunk_size}")
         if retries < 0:
             raise ValueError(f"retries must be >= 0, got {retries}")
-        url = httpx.URL(base_url)
-        # httpx logs every request URL at INFO, so credentials never go in the URL.
-        if url.userinfo or url.query or url.fragment:
+        try:
+            url = httpx.URL(base_url)
+        except httpx.InvalidURL:
+            raise ValueError("base_url is not a valid URL") from None
+        # httpx logs every request URL at INFO, so credentials never go in the URL. A bare
+        # "?" or "#" would swallow the appended route, so the delimiters are rejected too.
+        if url.userinfo or "?" in base_url or "#" in base_url:
             raise ValueError(
                 "base_url must not carry credentials, a query or a fragment;"
                 " pass an http_client configured for authentication"
             )
         if url.scheme not in ("http", "https") or not url.host:
             raise ValueError(f"base_url must be an http(s) URL with a host, got {base_url!r}")
+        if url.port is not None and not 1 <= url.port <= 65535:
+            raise ValueError(f"base_url port must be between 1 and 65535, got {url.port}")
         self._base_url = base_url.rstrip("/")
         self._timeout = timeout
         self._chunk_size = chunk_size
@@ -116,8 +122,12 @@ class Client:
                 raise NotFoundError(str(exc), status=exc.status, body=exc.body) from exc
             raise
         if format == "geojson":
-            return self._json("GET", path, response, "type", "geometry")
-        if not response.headers.get("Content-Type", "").startswith("text/plain"):
+            feature = self._json("GET", path, response)
+            if not _is_feature(feature):
+                raise _unexpected("GET", f"{self._base_url}{path}", response)
+            return feature
+        media_type = response.headers.get("Content-Type", "").split(";")[0].strip().lower()
+        if media_type != "text/plain":
             raise _unexpected("GET", f"{self._base_url}{path}", response)
         return response.text
 
@@ -139,6 +149,8 @@ class Client:
             try:
                 response = self._request("POST", "/bulk_resolve", payload={"geoids": chunk})
                 body = self._json("POST", "/bulk_resolve", response, "features", "not_found")
+                if not _is_resolve_reply(body, chunk):
+                    raise _unexpected("POST", f"{self._base_url}/bulk_resolve", response)
             except (APIError, TransportError) as exc:
                 raise _with_progress(exc, first_position[chunk[0]], result) from exc
             result["features"].extend(body["features"])
@@ -155,7 +167,10 @@ class Client:
         """
         payload = _inputs.prepare_feature(value, external_id=external_id)
         response = self._request("POST", "/items", payload=payload)
-        return self._json("POST", "/items", response, "geoid")
+        body = self._json("POST", "/items", response, "geoid")
+        if not isinstance(body["geoid"], str):
+            raise _unexpected("POST", f"{self._base_url}/items", response)
+        return body
 
     def register_many(self, values: ManyGeometries) -> BulkReport:
         """Register many inputs; one merged report whose indices are input positions.
@@ -209,6 +224,8 @@ class Client:
                 payload={"type": "FeatureCollection", "features": features},
             )
             body = self._json("POST", "/items/bulk", response, "accepted", "rejected")
+            if not _covers(body, len(features)):
+                raise _unexpected("POST", f"{self._base_url}/items/bulk", response)
             accepted = [{**row, "index": submitted[row["index"]]} for row in body["accepted"]]
             rejected += [{**row, "index": submitted[row["index"]]} for row in body["rejected"]]
         report["accepted"].extend(sorted(accepted, key=lambda row: row["index"]))
@@ -238,6 +255,7 @@ class Client:
         for attempt in range(self._retries + 1):
             is_last = attempt == self._retries
             wait = None
+            response: httpx.Response | None = None
             try:
                 response = self._http.request(
                     method,
@@ -247,12 +265,18 @@ class Client:
                     params=params,
                     timeout=self._timeout,
                 )
+            except httpx.HTTPStatusError as exc:  # a caller's hook raised on the status
+                target = httpx.URL(url)
+                if (exc.request.url.host, exc.request.url.path) != (target.host, target.path):
+                    # Raised for another request (e.g. an auth flow's token request).
+                    raise TransportError(f"{shown} failed: {exc!r}") from exc
+                response = _readable(exc.response)
             except httpx.TransportError as exc:
                 if is_last:
                     raise TransportError(f"{shown} failed: {exc!r}") from exc
             except httpx.HTTPError as exc:  # e.g. an undecodable body: not worth retrying
                 raise TransportError(f"{shown} failed: {exc!r}") from exc
-            else:
+            if response is not None:
                 if response.is_success:
                     return response
                 if is_last or response.status_code not in _RETRY_STATUSES:
@@ -289,6 +313,59 @@ def _prepare(value: GeometryLike) -> dict[str, Any] | str:
         return _inputs.prepare_feature(value)
     except InvalidGeometryError as exc:
         return exc.detail
+
+
+def _readable(response: httpx.Response) -> httpx.Response:
+    """The response with its body read, or an empty copy if the body cannot be read."""
+    try:
+        response.read()
+    except (httpx.HTTPError, httpx.StreamError):
+        return httpx.Response(
+            response.status_code, headers=response.headers, request=response.request
+        )
+    return response
+
+
+def _covers(body: dict[str, Any], submitted: int) -> bool:
+    """True when the bulk reply names each submitted position exactly once, every accepted
+    row carries a geoid and every rejected row a reason."""
+    accepted, rejected = body["accepted"], body["rejected"]
+    if not (isinstance(accepted, list) and isinstance(rejected, list)):
+        return False
+    rows = [*accepted, *rejected]
+    if not all(isinstance(row, dict) and type(row.get("index")) is int for row in rows):
+        return False
+    if not all(isinstance(row.get("geoid"), str) for row in accepted):
+        return False
+    if not all(isinstance(row.get("reason"), str) for row in rejected):
+        return False
+    return sorted(row["index"] for row in rows) == list(range(submitted))
+
+
+def _is_feature(value: Any) -> bool:
+    return (
+        isinstance(value, dict)
+        and value.get("type") == "Feature"
+        and isinstance(value.get("id"), str)
+        and "geometry" in value
+        and (value["geometry"] is None or isinstance(value["geometry"], dict))
+    )
+
+
+def _is_resolve_reply(body: dict[str, Any], requested: list[str]) -> bool:
+    """True when the reply splits ``requested`` into found and not found, in request order."""
+    features, not_found = body["features"], body["not_found"]
+    if body.get("type") != "FeatureCollection":
+        return False
+    if not (isinstance(features, list) and all(_is_feature(feature) for feature in features)):
+        return False
+    if not (isinstance(not_found, list) and all(isinstance(g, str) for g in not_found)):
+        return False
+    found = [feature["id"] for feature in features]
+    found_set = set(found)
+    return found == [g for g in requested if g in found_set] and not_found == [
+        g for g in requested if g not in found_set
+    ]
 
 
 def _retry_after(response: httpx.Response) -> float | None:

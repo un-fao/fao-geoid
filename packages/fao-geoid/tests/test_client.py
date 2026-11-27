@@ -256,6 +256,11 @@ def test_register_404_is_an_api_error_not_a_missing_geoid(client, api):
         "https://user:s3cret@example.test/geoid",  # httpx logs request URLs at INFO
         "https://example.test/geoid?tenant=a",
         "https://example.test/geoid#x",
+        "https://example.test/geoid?",  # empty components still swallow the route
+        "https://example.test/geoid#",
+        "https://example.test:abc/geoid",
+        "https://example.test:0/geoid",  # httpcore would fall back to 443
+        "https://example.test:65536/geoid",
         "example.test/geoid",
     ],
 )
@@ -284,6 +289,189 @@ def test_a_success_reply_of_the_wrong_shape_is_an_api_error(client, api, call, r
 
     with pytest.raises(APIError, match="unexpected reply"):
         call(client)
+
+
+@pytest.mark.parametrize(
+    ("accepted", "rejected"),
+    [
+        ([0, -1], []),  # -1 would name the last input
+        ([0, 2], []),  # out of range
+        ([0], []),  # a submitted row missing
+        ([0, 0], []),  # a row twice
+        ([0], [True]),  # bool is not an index
+    ],
+    ids=["negative", "out_of_range", "missing", "duplicate", "bool"],
+)
+def test_register_many_rejects_reply_indices_that_do_not_cover_the_chunk(
+    client, api, accepted, rejected
+):
+    def row(index):
+        return {"index": index, "geoid": "g", "uri": "u", "external_id": None, "reason": "x"}
+
+    api.script += [
+        None,
+        httpx.Response(
+            200,
+            json={
+                "summary": {},
+                "accepted": [row(i) for i in accepted],
+                "rejected": [row(i) for i in rejected],
+            },
+        ),
+    ]
+
+    with pytest.raises(APIError, match="unexpected reply") as info:
+        client.register_many([_point(0), _point(1), _point(2), _point(3)])
+
+    assert info.value.offset == 2
+    assert info.value.partial["summary"]["accepted"] == 2
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"type": "FeatureCollection", "features": [], "not_found": "abc"},
+        {"type": "FeatureCollection", "features": ["x"], "not_found": []},
+        {"type": "FeatureCollection", "features": {}, "not_found": []},
+    ],
+    ids=["not_found_string", "feature_not_object", "features_not_list"],
+)
+def test_resolve_many_rejects_a_malformed_reply(client, api, body):
+    api.script.append(httpx.Response(200, json=body))
+
+    with pytest.raises(APIError, match="unexpected reply"):
+        client.resolve_many([uuid.uuid4()])
+
+
+def test_resolve_many_rejects_a_reply_that_does_not_partition_the_chunk(client, api):
+    first, second = str(uuid.uuid4()), str(uuid.uuid4())
+
+    def collection(features, not_found):
+        feature = {"type": "Feature", "id": None, "geometry": None}
+        return {
+            "type": "FeatureCollection",
+            "features": [{**feature, "id": geoid} for geoid in features],
+            "not_found": not_found,
+        }
+
+    for body in (
+        collection([], []),  # every id lost
+        collection([], [second, first]),  # reordered
+        collection([first], [str(uuid.uuid4())]),  # an unrelated id
+        collection([first], [first, second]),  # both lists
+    ):
+        api.script.append(httpx.Response(200, json=body))
+        with pytest.raises(APIError, match="unexpected reply"):
+            client.resolve_many([first, second])
+
+
+@pytest.mark.parametrize(
+    "feature",
+    [
+        {"type": "Feature", "id": "x", "geometry": "invalid"},
+        {"type": "Thing", "id": "x", "geometry": None},
+        {"type": "Feature", "id": 7, "geometry": None},
+    ],
+    ids=["geometry_string", "wrong_type", "id_not_string"],
+)
+def test_resolve_rejects_a_malformed_feature(client, api, feature):
+    geoid = str(uuid.uuid4())
+    api.script += [
+        httpx.Response(200, json=feature),
+        httpx.Response(
+            200,
+            json={
+                "type": "FeatureCollection",
+                "features": [{**feature, "id": geoid if feature["id"] == "x" else 7}],
+                "not_found": [],
+            },
+        ),
+    ]
+
+    with pytest.raises(APIError, match="unexpected reply"):
+        client.resolve(geoid)
+    with pytest.raises(APIError, match="unexpected reply"):
+        client.resolve_many([geoid])
+
+
+def test_register_rejects_a_reply_without_a_geoid(client, api):
+    api.script += [
+        httpx.Response(201, json={"geoid": None, "uri": "u", "external_id": None}),
+        httpx.Response(
+            200,
+            json={"summary": {}, "accepted": [{"index": 0}], "rejected": []},
+        ),
+    ]
+
+    with pytest.raises(APIError, match="unexpected reply"):
+        client.register(SQUARE)
+    with pytest.raises(APIError, match="unexpected reply"):
+        client.register_many([SQUARE])
+
+
+def test_resolve_wkt_accepts_any_case_of_text_plain_only(client, api):
+    geoid = str(mint(SQUARE))
+    api.script += [
+        httpx.Response(
+            200, text="POINT (1 2)", headers={"Content-Type": "Text/Plain; charset=utf-8"}
+        ),
+        httpx.Response(200, text="POINT (1 2)", headers={"Content-Type": "text/plaintext"}),
+    ]
+
+    assert client.resolve(geoid, format="wkt") == "POINT (1 2)"
+    with pytest.raises(APIError, match="unexpected reply"):
+        client.resolve(geoid, format="wkt")
+
+
+@pytest.fixture
+def raising_client(api):
+    """A caller-owned client whose response hook raises on error statuses."""
+    hooks = {"response": [lambda response: response.raise_for_status()]}
+    with httpx.Client(transport=httpx.MockTransport(api), event_hooks=hooks) as http:
+        yield Client(BASE, http_client=http)
+
+
+def test_a_raise_for_status_hook_still_gives_not_found(raising_client):
+    with pytest.raises(NotFoundError) as info:
+        raising_client.resolve(uuid.uuid4())
+    assert info.value.body == {"code": 404, "message": "not found"}
+
+
+def test_a_raise_for_status_hook_on_an_unread_404_gives_not_found_without_a_body(
+    raising_client, api
+):
+    class Unread(httpx.SyncByteStream):
+        def __iter__(self):
+            yield b'{"code": 404}'
+
+    api.script.append(httpx.Response(404, stream=Unread()))
+
+    with pytest.raises(NotFoundError) as info:
+        raising_client.resolve(uuid.uuid4())
+    assert info.value.body == ""  # httpx closed the unread stream when the hook raised
+
+
+def test_a_404_from_an_auth_request_is_not_a_missing_geoid(api):
+    class TokenAuth(httpx.Auth):
+        def auth_flow(self, request):
+            yield httpx.Request("POST", "https://example.test/token")  # answered 404
+            yield request
+
+    hooks = {"response": [lambda response: response.raise_for_status()]}
+    transport = httpx.MockTransport(api)
+    with (
+        httpx.Client(transport=transport, event_hooks=hooks, auth=TokenAuth()) as http,
+        pytest.raises(TransportError),
+    ):
+        Client(BASE, http_client=http, retries=0).resolve(uuid.uuid4())
+
+
+def test_a_raise_for_status_hook_still_retries(raising_client, api):
+    api.script.append(httpx.Response(503))
+
+    raising_client.register(SQUARE)
+
+    assert len(api.requests) == 2
 
 
 def test_register_many_wrong_shape_reply_carries_offset_and_partial(client, api):
@@ -430,8 +618,8 @@ def test_resolve_many_dedups_chunks_and_keeps_first_request_order(client, api):
 
 
 def test_resolve_many_validates_every_id_first(client, api):
-    with pytest.raises(ValueError, match="input 1"):
-        client.resolve_many([str(uuid.uuid4()), "nope"])
+    with pytest.raises(ValueError, match="input 2"):
+        client.resolve_many([str(uuid.uuid4()), str(uuid.uuid4()), "nope"])  # past chunk 1
     assert api.requests == []
 
 
