@@ -9,6 +9,7 @@ on:
     branches: [review]
     paths:
       - "src/**"
+      - "packages/**"  # the server runs the fao-geoid identity code
       - "migrations/**"
       - "scripts/**"   # baked into the image; the canary + smoke jobs run from it
       - "Dockerfile"
@@ -83,6 +84,7 @@ jobs:
         run: >
           uv run pytest
           --cov=geoid
+          --cov=fao_geoid
           --cov-report=term-missing
           --cov-fail-under=80
 
@@ -92,6 +94,9 @@ jobs:
   # ships unless the suite is green; a built-but-untested :{sha} image is simply never
   # deployed. :latest is used ONLY as the Cloud Build layer cache source, never for deploy.
   build:
+    # Only a server release (tag v*) builds for production; a Release made by mistake
+    # from a client-v* tag (the fao-geoid package's tags) neither builds nor deploys.
+    if: github.event_name != 'release' || startsWith(github.event.release.tag_name, 'v')
     # Same target selection as deploy: release -> production, push -> review. Required so
     # the environment-scoped vars.* below resolve.
     environment: ${{ github.event_name == 'release' && 'production' || 'review' }}
@@ -135,6 +140,7 @@ jobs:
 
   deploy:
     needs: [lint, test, build]
+    if: github.event_name != 'release' || startsWith(github.event.release.tag_name, 'v')
     runs-on: ubuntu-latest
     timeout-minutes: 25
     # A release event -> production; a push (to the review branch) -> review. The selected

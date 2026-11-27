@@ -139,13 +139,14 @@ the result is serialised and hashed with SHA-256; the first 128 bits are stamped
 - **Engine-independent.** The canonical form uses integer arithmetic only, so it is identical on
   every PostGIS build.
 - **Implemented in SQL, mirrored in Python.** The database computes the geoid; the pure-Python
-  reference in `src/geoid/domain/geometry_identity.py` is pinned to it by golden vectors in the test suite.
+  reference in `packages/fao-geoid/src/fao_geoid/_identity.py` (frozen, shared with the
+  `fao-geoid` package) is pinned to it by golden vectors in the test suite.
 - **Pinned example.** The unit square `(0 0, 1 0, 1 1, 0 1)` always mints
   `169dc6c3-af8c-80d4-a0b3-436d1bbbde86`.
 
 Design records: [ADR-004](docs/adr/ADR-004-deterministic-geoid.md),
 [ADR-007](docs/adr/ADR-007-identity-recipe-v2.md), [ADR-009](docs/adr/ADR-009-idempotent-mint-and-narrowed-public-surface.md),
-[ADR-010](docs/adr/ADR-010-bulk-resolve.md).
+[ADR-010](docs/adr/ADR-010-bulk-resolve.md), [ADR-011](docs/adr/ADR-011-python-client.md).
 
 ## Quickstart
 

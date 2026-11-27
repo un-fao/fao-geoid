@@ -23,6 +23,8 @@ dependencies = [
     "pydantic-settings>=2.6",
     # Geometry (WKT vendor-extension codec)
     "shapely>=2.0",
+    # The frozen identity recipe, shared with the SDK (ADR-011)
+    "fao-geoid",
 ]
 
 [project.optional-dependencies]
@@ -68,8 +70,14 @@ packages = ["src/geoid"]
 [tool.uv]
 package = true
 
+[tool.uv.workspace]
+members = ["packages/*"]
+
+[tool.uv.sources]
+fao-geoid = { workspace = true }
+
 [tool.pytest.ini_options]
-testpaths = ["tests"]
+testpaths = ["tests", "packages/fao-geoid/tests"]
 asyncio_mode = "auto"
 addopts = "-ra"
 markers = [
@@ -80,7 +88,12 @@ markers = [
 [tool.ruff]
 line-length = 100
 target-version = "py311"
-src = ["src", "tests"]
+src = ["src", "tests", "packages/fao-geoid/src"]
+# Frozen identity recipe (ADR-011): its source bytes are digest-pinned, so no
+# formatter or autofix may rewrite it.
+extend-exclude = ["packages/fao-geoid/src/fao_geoid/_identity.py"]
+# Honor the exclusion even when a path is named explicitly (ruff check <file>).
+force-exclude = true
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM", "C4"]
@@ -89,13 +102,14 @@ ignore = ["B008"]  # FastAPI Depends(...) in defaults is idiomatic
 [tool.ruff.lint.per-file-ignores]
 # Tests carry inline GeoJSON / URL literals where wrapping hurts readability.
 "tests/**" = ["E501"]
+"packages/fao-geoid/tests/**" = ["E501"]
 # Migrations embed long SQL strings (trigger bodies, RAISE messages).
 "migrations/**" = ["E501"]
 # Dev scripts have aligned print/format lines where wrapping hurts readability.
 "scripts/**" = ["E501"]
 
 [tool.coverage.run]
-source = ["geoid"]
+source = ["geoid", "fao_geoid"]
 # Line coverage (the 80% target). Branch coverage is disabled so the sys.monitoring
 # core (COVERAGE_CORE=sysmon) can be used — it traces async ASGI handlers that the
 # legacy C tracer misses, but on this coverage version it can't measure branches.

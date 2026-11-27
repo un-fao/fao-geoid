@@ -1,0 +1,61 @@
+# ADR-011 — One frozen identity implementation, shared by the server and the `fao-geoid` package
+
+- **Status:** Accepted
+- **Supersedes:** [ADR-007](ADR-007-identity-recipe-v2.md) **in part**: the "a future change is
+  another identity-version event" path no longer applies to the public entry points (see §3)
+- **Extends:** [ADR-009](ADR-009-idempotent-mint-and-narrowed-public-surface.md) (the idempotent
+  mint is what makes client retries safe)
+- **Implemented by:** `packages/fao-geoid/src/fao_geoid/_identity.py` (the recipe),
+  `src/geoid/domain/geometry_identity.py` and `src/geoid/domain/identifiers.py` (re-exports),
+  `packages/fao-geoid/tests/test_freeze.py` (digest pin), `.gitattributes` (line endings)
+
+## Context
+
+A geoid is a pure function of its geometry (ADR-007). Users want to compute it offline, without
+a network call and without registering anything, then resolve or register through the API when
+they choose to. That only works if the offline value and the server's value can never differ:
+against any server on recipe v2 (migration 0008 and later), the same geometry has to give the
+same geoid whatever the package version, server release, platform or Python version, and a
+geometry→geoid pair can never change once issued.
+
+The pure-Python recipe already used only the standard library, so it could be shipped as is.
+
+## Decision
+
+### 1. One implementation, installed by both sides
+
+The v2 recipe and `geoid_from_geom_hash` live in `fao_geoid/_identity.py`, a uv workspace member
+the server depends on. The server modules re-export it, so no second Python copy exists. The
+package never talks to the database: registering and resolving go through the public HTTP API,
+and the server keeps validation, dedup, the authoritative SQL hash, provenance and the commit.
+
+### 2. An independent oracle
+
+The SQL twin (`geoid_geom_hash_v2`) is a separate implementation and stays authoritative. The
+golden-vector corpus pins both against each other, and a seeded differential test compares them
+byte for byte on generated geometries.
+
+### 3. v2 is permanent for every existing entry point
+
+`fao_geoid.mint` and `mint_many`, and the server's `POST /items`, `POST /items/bulk` and resolvers,
+are bound to recipe v2 forever. No release of the package or the server changes the geoid these
+return for a geometry. A future recipe, if one is ever needed, has to be opt-in (a new keyword or
+namespace, or a new route) and has to keep every v2 geoid resolvable; it can never replace the
+default. The pinned UUIDs (the unit square and the corpus) are compatibility tests for this.
+
+### 4. The file is frozen, and a test enforces it
+
+A unit test pins the sha256 of `_identity.py`'s bytes. Ruff excludes the file, and
+`.gitattributes` keeps it LF so Windows checkouts hash the same bytes. Any edit, including a
+reformat or an optimization, fails CI with a message that points here. The recipe relies only on
+what the language specifies: one IEEE-754 binary64 multiply, round-half-even, arbitrary-precision
+integers, big-endian `struct` and `hashlib.sha256`. No third-party library touches the identity
+bytes.
+
+## Consequences
+
+- Speedups that keep the bytes identical (array packing, fused loops, linear least rotation) are
+  deferred. Making one means a deliberate digest bump, backed by the differential test passing.
+- Precision loss before minting (float32, rounding, the 9-decimal GeoJSON a resolver returns)
+  changes a geoid only when it moves a coordinate across a lattice rounding boundary. The
+  registered geoid is the reference; keep the original coordinates.

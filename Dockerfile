@@ -10,11 +10,13 @@ ENV UV_COMPILE_BYTECODE=1 \
     UV_PYTHON_DOWNLOADS=0
 WORKDIR /app
 
-# Install dependencies first (no project) for a cacheable layer.
+# Install dependencies first (no project, no workspace members) for a cacheable
+# layer. The member's pyproject.toml is bound so uv can read the workspace.
 RUN --mount=type=cache,target=/root/.cache/uv \
     --mount=type=bind,source=uv.lock,target=uv.lock \
     --mount=type=bind,source=pyproject.toml,target=pyproject.toml \
-    uv sync --frozen --no-install-project --no-dev --extra oidc --extra ops
+    --mount=type=bind,source=packages/fao-geoid/pyproject.toml,target=packages/fao-geoid/pyproject.toml \
+    uv sync --frozen --no-install-workspace --no-dev --extra oidc --extra ops
 
 # Then install the project itself.
 COPY . /app

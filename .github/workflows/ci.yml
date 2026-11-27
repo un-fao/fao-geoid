@@ -47,5 +47,6 @@ jobs:
         run: >
           uv run pytest
           --cov=geoid
+          --cov=fao_geoid
           --cov-report=term-missing
           --cov-fail-under=80
