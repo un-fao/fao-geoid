@@ -47,7 +47,7 @@ async def conformance() -> ConformanceDeclaration:
     dependencies=[Depends(require_admin)],
 )
 async def list_collections(
-    session: AsyncSession = Depends(get_session),
+    session: AsyncSession = Depends(get_session, scope="function"),
     settings: Settings = Depends(get_settings),
 ) -> CollectionsResponse:
     collections = await collection_repo.list_all(session)
@@ -76,7 +76,7 @@ async def list_collections(
 )
 async def describe_collection(
     collection_id: str,
-    session: AsyncSession = Depends(get_session),
+    session: AsyncSession = Depends(get_session, scope="function"),
     settings: Settings = Depends(get_settings),
 ) -> CollectionDesc:
     collection = await collection_repo.get_by_slug(session, collection_id)

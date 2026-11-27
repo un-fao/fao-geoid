@@ -152,7 +152,7 @@ async def create_item(
     feature: PlaceCreate,
     response: Response,
     principal: _TargetPrincipal,
-    session: AsyncSession = Depends(get_session),
+    session: AsyncSession = Depends(get_session, scope="function"),
     settings: Settings = Depends(get_settings),
 ) -> MintResponse:
     collection = await collection_repo.get_by_slug(session, collection_id)
@@ -177,26 +177,27 @@ async def create_item(
     description=(
         "Submit a GeoJSON FeatureCollection and get one geoid per feature, in the "
         "same request. The response reports every feature: those that got a geoid "
-        "and those that could not be processed, with the reason. Features are "
-        "durable only once the report is received — a timeout or disconnect before "
-        "then keeps nothing; simply submit again."
+        "and those that could not be processed, with the reason. A received report "
+        "confirms the accepted features are stored. After a timeout or disconnect the "
+        "outcome is unknown; submitting again is safe and returns the same geoids."
     ),
 )
 async def create_items_bulk(
     collection_id: _CollectionTarget,
     body: BulkFeatureCollection,
     principal: _TargetPrincipal,
-    session: AsyncSession = Depends(get_session),
+    session: AsyncSession = Depends(get_session, scope="function"),
     settings: Settings = Depends(get_settings),
 ) -> BulkReport:
     """Bulk-mint geoids from a GeoJSON FeatureCollection, in-request.
 
     Partial success at the *report* level, atomic at the *transaction* level: the
-    whole batch runs in ONE database transaction, so a request timeout or client
-    disconnect before the response discards ALL rows — including the ones the report
-    would have listed as accepted. Rows are durable only once the 200 report is
-    received. There is no resumability; re-submit the batch (already-minted features
-    come back accepted with their existing geoid).
+    whole batch runs in ONE database transaction, committed before the 200 is sent
+    (the session dependency is function-scoped), so a received report confirms its
+    accepted rows are stored. After a timeout or disconnect the outcome is unknown:
+    the batch may or may not have committed. There is no resumability; re-submitting
+    is safe because the mint is idempotent (already-minted features come back
+    accepted with their existing geoid).
     """
     # A write bound MUST error, never truncate: too many features rejects the
     # whole request (413) before any insert. Auth (anon → public_write) is checked
@@ -230,7 +231,7 @@ async def list_my_geoids(
     principal: Principal = Depends(require_principal),
     limit: int = Query(default=100, ge=1, le=1000),
     offset: int = Query(default=0, ge=0),
-    session: AsyncSession = Depends(get_session),
+    session: AsyncSession = Depends(get_session, scope="function"),
     settings: Settings = Depends(get_settings),
 ) -> list[PlaceRecord]:
     if principal.is_anonymous:
@@ -278,7 +279,7 @@ router.include_router(
 )
 async def resolve_geoids(
     body: ResolveRequest,
-    session: AsyncSession = Depends(get_session),
+    session: AsyncSession = Depends(get_session, scope="function"),
     settings: Settings = Depends(get_settings),
 ) -> ResolveResponse:
     # Authentication-invariant like GET /{geoid}: no principal dependency, so the
@@ -309,7 +310,7 @@ async def resolve_geoid(
     response: Response,
     fmt: GeometryFormat = Depends(output_format),
     if_none_match: str | None = Header(default=None, include_in_schema=False),
-    session: AsyncSession = Depends(get_session),
+    session: AsyncSession = Depends(get_session, scope="function"),
     settings: Settings = Depends(get_settings),
 ) -> FeatureModel | WKTResponse | Response:
     # This public operation is authentication-invariant: Authorization is not a
@@ -363,7 +364,7 @@ async def resolve_by_external_id(
     fmt: GeometryFormat = Depends(output_format),
     if_none_match: str | None = Header(default=None, include_in_schema=False),
     principal: Principal = Depends(require_principal),
-    session: AsyncSession = Depends(get_session),
+    session: AsyncSession = Depends(get_session, scope="function"),
     settings: Settings = Depends(get_settings),
 ) -> FeatureModel | WKTResponse | Response:
     collection = await collection_repo.get_by_slug(session, collection_id)
