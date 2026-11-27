@@ -123,7 +123,8 @@ curl -s http://localhost:8000/bulk_resolve -H 'Content-Type: application/json' -
 
 - Geometry types `Point`, `MultiPoint`, `Polygon`, `MultiPolygon`; lines and collections are rejected.
 - WGS 84 longitude/latitude, 2D only. Any Z ordinate is rejected.
-- `geometry` as a GeoJSON object or as a WKT string.
+- `geometry` as a GeoJSON object or as a WKT string holding one complete ASCII geometry, with
+  nothing after it.
 - The Feature `id`, if present, is stored as `external_id` and echoed back.
 - `properties` are accepted but never stored.
 - Invalid or degenerate geometry answers `422`. Nothing is auto-repaired.

@@ -7,10 +7,14 @@ precedence matrix (``?f=`` overrides ``Accept``; unknown ``?f=`` raises).
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from geoid.domain.geometry_format import (
+    _WKT_NUMBER,
     GeometryFormat,
+    _check_wkt_text,
     decode_geometry,
     encode_geometry,
     negotiate_format,
@@ -94,7 +98,7 @@ def test_decode_rejects_multi_geometry_with_an_empty_member(wkt):
     ("wkt", "message"),
     [
         ("POINTS (1 2)", "unknown geometry type"),  # GEOS matches type names by prefix
-        ("POINT (1 2)\x00 trailing", "NUL"),  # GEOS reads up to the NUL only
+        ("POINT (1 2)\x00 trailing", "control character"),  # GEOS stops at the NUL
         ("POINT (NaN NaN)", "finite"),
         ("LINESTRING (0 0, 1 NaN)", "finite"),  # NaN would break the 422 body
         ("POLYGON ((0 0, 1 0, 1 inf, 0 0))", "finite"),
@@ -103,6 +107,48 @@ def test_decode_rejects_multi_geometry_with_an_empty_member(wkt):
 def test_decode_rejects_wkt_text_geos_would_misread(wkt, message):
     with pytest.raises(ValueError, match=message):
         decode_geometry(wkt)
+
+
+@pytest.mark.parametrize(
+    ("wkt", "message"),
+    [
+        ("POINT\u00a0EMPTY (1 2)", "ASCII"),  # Python splits on U+00A0, GEOS does not
+        ("POINT EMPTY (1 2)", "empty"),
+        ("POINT (1 2), (3 4)", "after the geometry"),  # GEOS < 3.12 ignores the tail
+        ("POLYGON ((0 0, 1 0, 1 1, 0 0)) (5 5)", "after the geometry"),
+        ("POINT (1 2))", "after the geometry"),
+        ("POLYGON ((10 10, 11", "unbalanced"),
+        ("POINT (1 2 metres)", "non-numeric"),  # not the altitude message
+        ("POINT (1 2 3_0)", "non-numeric"),  # float() accepts underscores, GEOS does not
+        ("POINT (1 2)\x1c", "control character"),  # Python strips it, GEOS does not
+        ("POINT EMPTY", "empty"),  # shapely 2.0 cannot map an empty point
+        ("MULTIPOLYGON EMPTY", "empty"),
+    ],
+)
+def test_wkt_text_check_rejects_without_relying_on_geos(wkt, message):
+    # Called directly: a strict GEOS build would mask a regression in decode().
+    with pytest.raises(ValueError, match=message):
+        _check_wkt_text(wkt)
+
+
+def test_wkt_text_check_rejects_a_long_malformed_coordinate_in_linear_time():
+    started = time.perf_counter()
+    with pytest.raises(ValueError, match="non-numeric"):
+        _check_wkt_text(f"POINT (1 {'9' * 100_000}x)")
+    assert time.perf_counter() - started < 1.0
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["1", "-1.", ".5", "+1e5", "1.5E-3", "nan", "-Inf", "infinity"],
+)
+def test_wkt_number_accepts_the_forms_geos_reads(value):
+    assert _WKT_NUMBER.fullmatch(value)
+
+
+@pytest.mark.parametrize("value", ["3_0", "1.2.3", "e5", ".", "1e", "+", "0x10"])
+def test_wkt_number_rejects_what_geos_reads_as_a_word(value):
+    assert not _WKT_NUMBER.fullmatch(value)
 
 
 def test_decode_accepts_lowercase_and_scientific_notation():

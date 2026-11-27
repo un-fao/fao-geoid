@@ -241,6 +241,8 @@ async def test_bulk_accepts_wkt_string_geometry(client):
         "POINT Z (0 0 NaN)",
         "GEOMETRYCOLLECTION (MULTIPOINT (EMPTY, (2 3)))",
         "GEOMETRYCOLLECTION (CIRCULARSTRING (0 0, 1 1, 2 0))",
+        "MULTIPOINT Z (0 0 NaN, 1 1 NaN)",
+        "POINT EMPTY",
     ],
 )
 async def test_bulk_rejects_undecodable_wkt_row_and_keeps_its_neighbours(client, wkt):

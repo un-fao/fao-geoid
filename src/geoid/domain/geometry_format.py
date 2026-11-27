@@ -50,20 +50,34 @@ WKT_MEDIA_TYPE = "text/plain"
 _WKT_TYPES = frozenset(
     {"POINT", "LINESTRING", "POLYGON", "MULTIPOINT", "MULTILINESTRING", "MULTIPOLYGON"}
 )
-_WKT_DELIMITERS = re.compile(r"[(),]")
+_WKT_CHUNKS = re.compile(r"[^(),]+")
+_WKT_PARENS = re.compile(r"[()]")
+# Python treats these as whitespace (or GEOS stops at them); GEOS's tokenizer does not.
+_WKT_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+# A number as GEOS's tokenizer reads one (no "_" digit separators); NaN and infinity are
+# matched so a non-finite third ordinate is still reported as a dimension. Each string has
+# at most one parse, so a long malformed token fails in linear time.
+_WKT_NUMBER = re.compile(
+    r"[+-]?(?:(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?|nan|inf(?:inity)?)",
+    re.IGNORECASE,
+)
 
 
 def _check_wkt_text(raw: str) -> None:
     """Reject WKT that GEOS would silently misread, from the text alone.
 
-    GEOS matches type names by prefix (``POINTS`` reads as ``POINT``), stops at a
-    NUL, and infers XY for a point whose third ordinate is NaN, so a declared or
-    implicit Z/M dimension can vanish before ``has_z`` could see it. Checking the
-    text also needs no GEOS-version-dependent ``has_m``.
+    GEOS matches type names by prefix (``POINTS`` reads as ``POINT``) and stops at a
+    NUL. Before 3.12 it also infers XY for a point whose third ordinate is NaN (so a
+    Z or M dimension can vanish) and ignores text after the first geometry. Checking
+    the text needs none of GEOS's or shapely's version-dependent behaviour. EMPTY
+    is rejected outright: no empty geometry is accepted, and older shapely cannot
+    map one.
     """
-    if "\x00" in raw:
-        raise ValueError("invalid WKT geometry: the text contains a NUL character")
-    head, has_body, body = raw.partition("(")
+    if not raw.isascii():
+        raise ValueError("invalid WKT geometry: the text must be ASCII")
+    if _WKT_CONTROL.search(raw):
+        raise ValueError("invalid WKT geometry: the text contains a control character")
+    head, has_body, rest = raw.partition("(")
     words = head.upper().split()
     kind = words[0] if words else ""
     if kind == "GEOMETRYCOLLECTION":
@@ -75,25 +89,33 @@ def _check_wkt_text(raw: str) -> None:
         raise ValueError(MEASURED_MESSAGE)
     if modifiers in (["Z"], ["ZM"]):
         raise ValueError(TWO_D_ONLY_MESSAGE)
-    if modifiers or (not has_body and words[1:] != ["EMPTY"]):
+    if "EMPTY" in words[1:]:
+        raise ValueError("invalid WKT geometry: the geometry is empty")
+    if modifiers or not has_body:
         raise ValueError(f"invalid WKT geometry: unexpected {head.strip()!r}")
-    for chunk in _WKT_DELIMITERS.split(body):
-        ordinates = chunk.split()
+    depth = 1  # the "(" that partition consumed
+    for paren in _WKT_PARENS.finditer(rest):
+        depth += 1 if paren.group() == "(" else -1
+        if depth == 0:
+            if rest[paren.end() :].strip():
+                raise ValueError("invalid WKT geometry: unexpected text after the geometry")
+            break
+    if depth:
+        raise ValueError("invalid WKT geometry: unbalanced parentheses")
+    for chunk in _WKT_CHUNKS.finditer(rest):
+        text = chunk.group().strip()
+        ordinates = text.split()
         if not ordinates:
             continue
-        if [word.upper() for word in ordinates] == ["EMPTY"]:
+        if text.upper() == "EMPTY":
             raise ValueError("invalid WKT geometry: a multi-geometry has an empty member")
-        if len(ordinates) in (3, 4):
-            raise ValueError(TWO_D_ONLY_MESSAGE)
+        if len(ordinates) not in (2, 3, 4):
+            raise ValueError(f"invalid WKT geometry: expected 'x y', got {text!r}")
+        if not all(_WKT_NUMBER.fullmatch(value) for value in ordinates):
+            raise ValueError(f"invalid WKT geometry: non-numeric coordinate {text!r}")
         if len(ordinates) != 2:
-            raise ValueError(f"invalid WKT geometry: expected 'x y', got {chunk.strip()!r}")
-        try:
-            is_finite = all(math.isfinite(float(value)) for value in ordinates)
-        except ValueError:
-            raise ValueError(
-                f"invalid WKT geometry: non-numeric coordinate {chunk.strip()!r}"
-            ) from None
-        if not is_finite:
+            raise ValueError(TWO_D_ONLY_MESSAGE)
+        if not all(math.isfinite(float(value)) for value in ordinates):
             raise ValueError("invalid WKT geometry: coordinates must be finite numbers")
 
 

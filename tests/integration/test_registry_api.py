@@ -231,6 +231,7 @@ async def test_post_wkt_string_mints_geoid(client):
         "MULTIPOINT Z (0 0 NaN, 1 1 NaN)",
         "LINESTRING (0 0, 1 NaN)",
         "POINTS (1 2)",
+        "POINT EMPTY",
     ],
 )
 async def test_post_undecodable_wkt_answers_422(client, wkt):

@@ -314,16 +314,16 @@ def test_rejects_mixed_2d_3d_vertices():
 
 
 def test_rejects_3d_wkt_string():
-    # WKT 3D decodes to a Z-bearing coordinate dict via the mode="before" validator,
-    # then hits the same mode="after" 2D-only check — proves WKT coverage.
-    with pytest.raises(ValidationError):
+    # The WKT codec rejects the Z dimension from the text, in the mode="before"
+    # validator, with the same 2D-only message the GeoJSON path gets.
+    with pytest.raises(ValidationError, match=r"3D \(Z\) coordinates are not supported"):
         PlaceCreate.model_validate(_wkt_feature("POINT Z (1 2 5)"))
 
 
 def test_rejects_wkt_measured_point_m():
     # A measured (M) coordinate must be rejected, not silently dropped: dropping M
-    # would mint POINT(1 2) — the silent-merge ADR-006 forbids. The WKT codec checks
-    # has_m before mapping(); this pins the REJECTION outcome at the schema.
+    # would mint POINT(1 2) — the silent-merge ADR-006 forbids. The WKT codec rejects
+    # the M dimension from the text; this pins the REJECTION outcome at the schema.
     with pytest.raises(ValidationError):
         PlaceCreate.model_validate(_wkt_feature("POINT M (1 2 3)"))
 
