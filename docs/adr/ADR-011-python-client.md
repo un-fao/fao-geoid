@@ -6,6 +6,7 @@
 - **Extends:** [ADR-009](ADR-009-idempotent-mint-and-narrowed-public-surface.md) (the idempotent
   mint is what makes client retries safe)
 - **Implemented by:** `packages/fao-geoid/src/fao_geoid/_identity.py` (the recipe),
+  `_inputs.py`, `_mint.py` and `_client.py` (the package API),
   `src/geoid/domain/geometry_identity.py` and `src/geoid/domain/identifiers.py` (re-exports),
   `packages/fao-geoid/tests/test_freeze.py` (digest pin), `.gitattributes` (line endings)
 
@@ -51,6 +52,39 @@ reformat or an optimization, fails CI with a message that points here. The recip
 what the language specifies: one IEEE-754 binary64 multiply, round-half-even, arbitrary-precision
 integers, big-endian `struct` and `hashlib.sha256`. No third-party library touches the identity
 bytes.
+
+### 5. The package API
+
+Offline, `mint(value)` returns a `UUID` and `mint_many(values)` a list of them. Online,
+`Client(base_url)` has `resolve`, `resolve_many`, `register` and `register_many`. The shape
+follows three rules:
+
+1. One function returns one output type. A GeoJSON geometry and a FeatureCollection are both
+   dicts, so letting the output follow the input (the array-library convention) would make the
+   return type depend on a dict's contents.
+2. Single and batch are separate functions, named with a `_many` suffix. The remote contracts
+   differ: a single registration answers 201 and a single resolve raises on 404, while the bulk
+   routes answer 200 with partial results.
+3. `mint_many` and `register_many` accept any collection of geometries: an iterable, a
+   FeatureCollection dict, or an object whose `__geo_interface__` is a FeatureCollection.
+   `resolve_many` takes an iterable of UUIDs or UUID strings.
+
+`register` is OGC API Features Part 4's Create, `resolve` the durable resolver of ADR-009,
+`check_valid` OGC Simple Features `isValid`, and `errors="raise"|"coerce"` follows pandas.
+
+The client sends two wire shapes only: `{type: "Feature", geometry: <WKT text>, id?}`, with the
+text forwarded verbatim, or `{type: "Feature", geometry: {type, coordinates}, id?}`. The
+geometry and Feature id of a structured input pass the same structural checks as the server
+schema before they are sent (a parity test holds the two together); other Feature members are
+dropped; registration leaves topology to the database, and
+`mint(g, check_valid=True)` is the separate offline check. Batches go in sequential chunks;
+transport errors and 429/502/503/504 are retried, which is safe because the mint is idempotent.
+An `APIError` or `TransportError` from a batch request reports the input offset of the failed
+chunk and the merged results of the chunks before it, whose accepted registrations are
+committed.
+
+Left out of the first version: managed collections and tokens, concurrent chunks, streaming
+batch results, and an async client. Each can be added without changing what exists.
 
 ## Consequences
 

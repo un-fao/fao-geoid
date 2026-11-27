@@ -1,0 +1,186 @@
+name: publish fao-geoid
+
+# Pushing a client-vX.Y.Z tag publishes the fao-geoid package: build once, check the
+# tag against the artifacts, test the wheel on every supported platform, prove the
+# recipe still matches the SQL twin, publish to TestPyPI, install it back from there,
+# and only then publish the same files to PyPI behind the `pypi` environment's
+# required reviewer. No GitHub Release is created (a Release would hit deploy.yml,
+# whose guard skips client-v* tags anyway).
+on:
+  push:
+    tags: ["client-v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-client-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install uv
+        uses: astral-sh/setup-uv@v8.2.0
+      - name: Build sdist and wheel
+        run: uv build --package fao-geoid --out-dir dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  version-check:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: The tagged commit is on the default branch
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: git merge-base --is-ancestor "$GITHUB_SHA" "origin/$DEFAULT_BRANCH"
+      - name: Install uv
+        uses: astral-sh/setup-uv@v8.2.0
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      - name: Tag version equals the wheel and sdist metadata
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          uv run --no-project --python 3.12 python - <<'EOF'
+          import email, glob, os, tarfile, zipfile
+
+          expected = os.environ["TAG"].removeprefix("client-v")
+          (wheel,) = glob.glob("dist/fao_geoid-*.whl")
+          (sdist,) = glob.glob("dist/fao_geoid-*.tar.gz")
+          with zipfile.ZipFile(wheel) as zf:
+              name = next(n for n in zf.namelist() if n.endswith(".dist-info/METADATA"))
+              wheel_version = email.message_from_bytes(zf.read(name))["Version"]
+          with tarfile.open(sdist) as tf:
+              member = next(m for m in tf.getmembers() if m.name.count("/") == 1 and m.name.endswith("/PKG-INFO"))
+              sdist_version = email.message_from_bytes(tf.extractfile(member).read())["Version"]
+          print(f"tag={expected} wheel={wheel_version} sdist={sdist_version}")
+          assert wheel_version == sdist_version == expected, "tag and package version differ"
+          EOF
+
+  verify:
+    needs: build
+    name: verify (${{ matrix.os }}, py${{ matrix.python }}, ${{ matrix.extras }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        python: ["3.11", "3.14"]
+        extras: [core, all]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install uv
+        uses: astral-sh/setup-uv@v8.2.0
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      - name: Test the release wheel
+        run: |
+          extras=""
+          [ "${{ matrix.extras }}" = all ] && extras="[http,geometry]"
+          wheel="fao-geoid${extras} @ ./$(ls dist/fao_geoid-*.whl)"
+          if [ -n "$extras" ]; then
+            # The extras' tests skip without them; fail loudly if they did not install.
+            uv run --isolated --no-project --python "${{ matrix.python }}" --with "$wheel" \
+              python -c "import httpx, shapely"
+          else
+            # Zero runtime dependencies: installing the wheel installs nothing else.
+            uv run --isolated --no-project --python "${{ matrix.python }}" --with "$wheel" \
+              python -I -c "import importlib.metadata as md; names = sorted(d.metadata['Name'] for d in md.distributions()); assert names == ['fao-geoid'], names"
+          fi
+          uv run --isolated --no-project --python "${{ matrix.python }}" \
+            --with "$wheel" --with pytest \
+            pytest packages/fao-geoid/tests -p no:cacheprovider
+
+  # The SQL twin is the independent oracle (ADR-011): the golden-vector and seeded
+  # differential tests must run, not skip, at the tagged commit.
+  sql-parity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install uv
+        uses: astral-sh/setup-uv@v8.2.0
+        with:
+          enable-cache: true
+      - run: uv sync --frozen
+      - name: Golden vectors and differential test against PostGIS
+        env:
+          GEOID_REQUIRE_DOCKER: "1"
+        run: >
+          uv run pytest
+          tests/integration/test_dedup_golden_vectors.py
+          tests/integration/test_identity_differential.py
+
+  publish-testpypi:
+    needs: [version-check, verify, sql-parity]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: testpypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+
+  check-testpypi:
+    needs: publish-testpypi
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Install uv
+        uses: astral-sh/setup-uv@v8.2.0
+      - name: Install from TestPyPI and mint the unit square
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="${TAG#client-v}"
+          script='import fao_geoid; g = fao_geoid.mint({"type": "Polygon", "coordinates": [[[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]]]}); print(g); assert str(g) == "169dc6c3-af8c-80d4-a0b3-436d1bbbde86"'
+          # The index can take a few minutes to serve a new upload.
+          for attempt in 1 2 3 4 5 6 7 8 9 10; do
+            if uv run --isolated --no-project --no-cache --python 3.12 \
+                --default-index https://test.pypi.org/simple/ \
+                --with "fao-geoid==${version}" python -I -c "$script"; then
+              exit 0
+            fi
+            sleep 30
+          done
+          exit 1
+
+  publish-pypi:
+    needs: check-testpypi
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: pypi  # protected by a required reviewer
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@release/v1

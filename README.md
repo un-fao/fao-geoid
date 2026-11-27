@@ -151,6 +151,21 @@ Design records: [ADR-004](docs/adr/ADR-004-deterministic-geoid.md),
 [ADR-007](docs/adr/ADR-007-identity-recipe-v2.md), [ADR-009](docs/adr/ADR-009-idempotent-mint-and-narrowed-public-surface.md),
 [ADR-010](docs/adr/ADR-010-bulk-resolve.md), [ADR-011](docs/adr/ADR-011-python-client.md).
 
+## Python package
+
+[`fao-geoid`](packages/fao-geoid/README.md) computes geoids offline with the same code the server
+runs, and resolves or registers them through this API:
+
+```python
+from fao_geoid import Client, mint
+
+point = {"type": "Point", "coordinates": [12.5, 41.9]}
+geoid = mint(point)  # offline, nothing sent
+with Client("https://example.org/geoid") as client:
+    result = client.register(point)
+assert result["geoid"] == str(geoid)
+```
+
 ## Quickstart
 
 Prerequisites: Docker, and [uv](https://docs.astral.sh/uv/) for the development loop.
@@ -211,7 +226,8 @@ size your server or proxy allows.
 
 ```
 src/geoid/{api,services,repositories,models,schemas}   routers → logic → SQL → ORM; DTOs
-src/geoid/domain/     pure logic: identity recipe, identifiers, geometry codecs
+src/geoid/domain/     pure logic: identifiers, geometry codecs (identity re-exported)
+packages/fao-geoid/   the fao-geoid package: frozen identity recipe, mint, API client
 migrations/           Alembic: schema, triggers, identity SQL (the source of truth)
 scripts/              seed, smoke test, golden-vector check
 samples/              example GeoJSON

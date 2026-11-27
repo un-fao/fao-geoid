@@ -31,3 +31,7 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/fao_geoid"]
+
+# The tests read the golden-vector corpus from the repository, so they stay out of the sdist.
+[tool.hatch.build.targets.sdist]
+exclude = ["/tests"]
