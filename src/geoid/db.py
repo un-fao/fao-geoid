@@ -1,6 +1,6 @@
 """Async database engine, session factory, and the ORM declarative base.
 
-A single async engine per process. Sessions are request-scoped and yielded by
+A single async engine per process. Sessions are per-request and yielded by
 :func:`get_session` (a FastAPI dependency). Models inherit :class:`Base`.
 """
 
@@ -74,7 +74,14 @@ def get_sessionmaker() -> async_sessionmaker[AsyncSession]:
 
 
 async def get_session() -> AsyncIterator[AsyncSession]:
-    """FastAPI dependency: yield a session, commit on success, roll back on error."""
+    """FastAPI dependency: yield a session, commit on success, roll back on error.
+
+    Declare it as ``Depends(get_session, scope="function")``. The default request
+    scope runs this teardown after the response is sent, so a failed commit would
+    follow a 201 the client already received; function scope commits first. The
+    read-only public resolvers (``GET /{geoid}``, ``POST /bulk_resolve``) keep the
+    request scope, so their no-op commit stays off the response path.
+    """
     sessionmaker = get_sessionmaker()
     async with sessionmaker() as session:
         try:

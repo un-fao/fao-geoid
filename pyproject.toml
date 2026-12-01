@@ -10,7 +10,7 @@ keywords = ["geospatial", "ogc", "postgis", "registry", "fao"]
 
 dependencies = [
     # Web framework + server
-    "fastapi>=0.115,<1.0",
+    "fastapi>=0.121,<1.0",  # 0.121: Depends(..., scope="function")
     "uvicorn[standard]>=0.32",
     # Async DB stack
     "sqlalchemy[asyncio]>=2.0.36",
@@ -21,8 +21,8 @@ dependencies = [
     "geojson-pydantic>=2.1,<2.2",
     "pydantic>=2.9",
     "pydantic-settings>=2.6",
-    # Geometry (WKT vendor-extension codec)
-    "shapely>=2.0",
+    # Geometry (WKT vendor-extension codec; 2.0 wheels before 2.0.4 break under NumPy 2)
+    "shapely>=2.1",
     # The frozen identity recipe, shared with the SDK (ADR-011)
     "fao-geoid",
 ]

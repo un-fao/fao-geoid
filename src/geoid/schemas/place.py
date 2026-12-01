@@ -12,8 +12,8 @@ from geojson_pydantic import Feature
 from geojson_pydantic.geometries import MultiPoint, MultiPolygon, Point, Polygon
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from geoid.domain.geometry_format import decode_geometry
-from geoid.domain.geometry_identity import DegenerateGeometryError, canonical_bytes
+from geoid.domain.geometry_format import TWO_D_ONLY_MESSAGE, decode_geometry
+from geoid.domain.geometry_identity import canonical_bytes
 from geoid.domain.identifiers import derive_identifiers
 from geoid.schemas.ogc import FeatureModel
 
@@ -122,10 +122,7 @@ class PlaceCreate(Feature[SupportedGeometry, dict[str, Any] | None]):
             # geoid. Reject here with a clear message; ck_place_geom_not_empty backstops.
             raise ValueError("geometry is empty: it carries no coordinates")
         if _has_z(self.geometry.coordinates):
-            raise ValueError(
-                "3D (Z) coordinates are not supported: GeoID is 2D-only "
-                "(strip the altitude/elevation ordinate and resubmit)"
-            )
+            raise ValueError(TWO_D_ONLY_MESSAGE)
         for lon, lat in positions:
             if not (_LON_MIN <= lon <= _LON_MAX) or not (_LAT_MIN <= lat <= _LAT_MAX):
                 raise ValueError(
@@ -133,20 +130,13 @@ class PlaceCreate(Feature[SupportedGeometry, dict[str, Any] | None]):
                     f"(expected lon∈[{_LON_MIN},{_LON_MAX}], lat∈[{_LAT_MIN},{_LAT_MAX}]); "
                     "GeoJSON is lon,lat — check for a swapped pair"
                 )
-        # Identity-lattice degeneracy (recipe v2, ADR-007): a geometry whose ring
+        # The geometry must have a v2 identity (recipe v2, ADR-007): a ring that
         # collapses below 3 distinct 1e-7-lattice vertices (or to zero lattice
-        # area) has no v2 identity — reject with a clear 422 here (uniform for
-        # GeoJSON + WKT, single + bulk) rather than let the DB backstop (GD001)
-        # answer. Same rationale as the Z rejection above (ADR-006): an identity
-        # service must not silently merge or vanish distinct submissions.
-        try:
-            canonical_bytes({"type": self.geometry.type, "coordinates": self.geometry.coordinates})
-        except DegenerateGeometryError as exc:
-            raise ValueError(str(exc)) from exc
-        except ValueError:
-            # Non-degeneracy complaints (unsupported type, structure) are already
-            # owned by the discriminator/earlier checks — never duplicate them here.
-            pass
+        # area), or a MultiPolygon member without rings, raises ValueError here →
+        # a clear 422 (uniform for GeoJSON + WKT, single + bulk) rather than the DB
+        # backstop (GD001). Same rationale as the Z rejection above (ADR-006): an
+        # identity service must not silently merge or vanish distinct submissions.
+        canonical_bytes({"type": self.geometry.type, "coordinates": self.geometry.coordinates})
         return self
 
     @property

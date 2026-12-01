@@ -6,9 +6,14 @@
   rule itself stands unchanged (and ADR-007's degeneracy rejection reuses its rationale).
 - **Extends:** ADR-004 (deterministic geoid; recipe frozen),
   [ADR-005](ADR-005-point-geometries.md) (point/multipoint support)
-- **Implemented by:** `schemas/place._has_z` + the `_validate_lonlat_bounds` 2D-only check
-- **Reverses:** the `WktCodec` docstring's implicit "keep Z, don't fix it" stance (now: the codec keeps
-  Z for format fidelity, the schema rejects it)
+- **Implemented by:** `schemas/place._has_z` + the `_validate_lonlat_bounds` 2D-only check (GeoJSON),
+  and `domain/geometry_format._check_wkt_text` (WKT)
+- **Amended:** WKT Z and M are now rejected by the WKT codec, from the text, before GEOS parses it.
+  GEOS before 3.12 infers XY for a point whose third ordinate is NaN, so a declared Z could vanish
+  before the schema saw it and mint the XY geoid; checking the text gives the same result on every
+  GEOS build. GeoJSON Z is still rejected at the validator.
+- **Reverses:** the `WktCodec` docstring's implicit "keep Z, don't fix it" stance (originally the
+  codec kept Z and the schema rejected it; since the amendment above, the codec rejects it)
 
 ## Context
 
@@ -33,8 +38,8 @@ the trust boundary, and a **latent identity hazard** — on a stack that accepts
 Reject any Z ordinate **at the Python validator** (`schemas/place`), the same trust boundary that
 already rejects lines/GeometryCollection, with an **honest 422** message. This converts a prod-only,
 untestable artifact into a deterministic, locally unit-testable rule. The frozen recipe is untouched;
-**no migration**. The `WktCodec` still keeps Z for format fidelity (it is a faithful converter, not a
-mutator); rejection happens one layer up, uniform for the GeoJSON and WKT input paths.
+**no migration**. GeoJSON input is rejected at the validator; WKT input is rejected by the codec
+with the same message (see *Amended* above).
 
 ## Rejected alternative
 

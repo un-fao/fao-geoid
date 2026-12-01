@@ -28,7 +28,7 @@ router = APIRouter(prefix="/manage", tags=["manage"], dependencies=[Depends(requ
 @router.post("/collections", response_model=CollectionOut, status_code=status.HTTP_201_CREATED)
 async def create_collection(
     body: CollectionCreate,
-    session: AsyncSession = Depends(get_session),
+    session: AsyncSession = Depends(get_session, scope="function"),
 ) -> CollectionOut:
     return await listing_service.create_collection(session, body)
 
@@ -38,7 +38,9 @@ async def create_collection(
     response_model=list[CollectionOut],
     summary="List collections",
 )
-async def list_collections(session: AsyncSession = Depends(get_session)) -> list[CollectionOut]:
+async def list_collections(
+    session: AsyncSession = Depends(get_session, scope="function"),
+) -> list[CollectionOut]:
     return await listing_service.list_collections(session)
 
 
@@ -56,7 +58,7 @@ async def list_collection_items(
     collection_id: str,
     limit: int = Query(default=100, ge=1, le=1000),
     offset: int = Query(default=0, ge=0),
-    session: AsyncSession = Depends(get_session),
+    session: AsyncSession = Depends(get_session, scope="function"),
     settings: Settings = Depends(get_settings),
 ) -> list[PlaceRecord]:
     collection = await collection_repo.get_by_slug(session, collection_id)

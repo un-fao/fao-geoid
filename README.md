@@ -77,7 +77,9 @@ minted or matched to its existing geoid exactly as a single mint would be. The r
 identical geometries within a batch all receive the same geoid. The FAO-hosted instance accepts
 up to 4,000 features per request; a self-hosted instance defaults to 1,000
 (`GEOID_BULK_MAX_FEATURES`). Larger requests are refused with `413`, never truncated. Processing
-time grows with batch size, so keep the client timeout generous for large batches. An
+time grows with batch size, so keep the client timeout generous for large batches. A received
+report means the accepted features are stored. After a timeout or disconnect the outcome is
+unknown; submitting the batch again is safe and returns the same geoids. An
 asynchronous, storage-based ingestion path for very large datasets (upload a file, then poll a
 job) is planned but not available yet.
 
@@ -123,7 +125,8 @@ curl -s http://localhost:8000/bulk_resolve -H 'Content-Type: application/json' -
 
 - Geometry types `Point`, `MultiPoint`, `Polygon`, `MultiPolygon`; lines and collections are rejected.
 - WGS 84 longitude/latitude, 2D only. Any Z ordinate is rejected.
-- `geometry` as a GeoJSON object or as a WKT string.
+- `geometry` as a GeoJSON object or as a WKT string holding one complete ASCII geometry, with
+  only spaces, tabs or line breaks after it. Coordinates are decimal numbers.
 - The Feature `id`, if present, is stored as `external_id` and echoed back.
 - `properties` are accepted but never stored.
 - Invalid or degenerate geometry answers `422`. Nothing is auto-repaired.
