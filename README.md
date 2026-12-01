@@ -2,8 +2,9 @@
 
 Anonymous, persistent identifiers for geospatial geometries.
 
-[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![PyPI](https://img.shields.io/pypi/v/fao-geoid)](https://pypi.org/project/fao-geoid/)
 [![Python ≥ 3.11](https://img.shields.io/badge/python-%E2%89%A53.11-blue.svg)](pyproject.toml)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
 A **geoid** is an immutable UUID derived from the geometry itself, so the same shape always yields
 the same identifier on any deployment. GeoID is a Python service built with FastAPI, backed by
