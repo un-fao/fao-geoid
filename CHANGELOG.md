@@ -4,6 +4,66 @@ All notable changes to GeoID are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.12.0] - 2026-12-01
+
+### Added
+- **The `fao-geoid` Python package**, published on PyPI as 0.1.0. `mint()` and
+  `mint_many()` compute geoids offline with the same identity code the server
+  runs, and `Client` resolves and registers through the public API. The core
+  install has no dependencies; `[http]` adds the client and `[geometry]` adds
+  offline WKT and `check_valid=True`. ADR-011 records the design. Pushing a
+  `client-vX.Y.Z` tag publishes it through TestPyPI to PyPI after a reviewer
+  approves.
+
+### Changed
+- `POST /items` and `POST /items/bulk` commit before they reply. A received
+  `201` or `200` now means the write is stored, and a failed commit answers
+  `5xx`. After a timeout or disconnect the outcome is unknown, and resubmitting
+  is safe because minting is idempotent.
+- The identity recipe now lives in the `fao-geoid` workspace package, and the
+  server imports it from there. No geoid changes.
+- Catalog, collection and grant rows get `uuid4` primary keys instead of
+  time-ordered ones. These ids are internal; the API is unchanged.
+- The minimum shapely version is 2.1.
+- A bearer token whose `kid` matches no usable key, or that has no `kid`, is
+  logged at WARNING as a rejected token instead of as an `OIDC JWKS failure`
+  ERROR, so callers can no longer flood ERROR-based alerting. A signing key the
+  realm advertises but that cannot be used logs an ERROR when the key set is
+  fetched.
+
+### Fixed
+- WKT that GEOS would misread now answers `422` (`schema_invalid` on a bulk
+  row) instead of minting the wrong geoid or failing with `500`. This covers
+  misspelled or curved type names, Z or M coordinates (including NaN
+  altitudes), empty members, non-numeric or non-finite coordinates, control
+  characters, unbalanced parentheses and trailing text.
+- A MultiPolygon with an empty member answers `422` instead of reaching the
+  database.
+- A JWKS endpoint that returns something unusable (an HTML page, a malformed
+  or empty key set, a connection reset) and a token whose `kid` names a key of
+  another algorithm now get the standard `401` instead of a `500`.
+- A non-string `email` claim is treated as absent instead of failing with a
+  `500`.
+- `scripts/bootstrap_db.py --skip-seed` no longer requires the OIDC settings.
+- `scripts/bootstrap_db.py` exits before touching the database when `.env` and
+  the migration or seed step would create different public collections.
+
+### Security
+- A signing key removed from the realm's JWKS stops validating tokens within
+  five minutes, when the key-set cache expires. Before, it stayed valid until
+  the process restarted.
+- A token with an empty `sub` is rejected with `401`.
+- Per-collection grants match a token's email only when `email_verified` is the
+  JSON boolean `true`. The string `"true"` no longer counts.
+- A caller-supplied `kid` can no longer add forged lines to the
+  `OIDC JWKS failure` log.
+- Settings validation errors no longer echo their input, which could show part
+  of the database URL.
+
+### Removed
+- `GEOID_DEDUP_GRID_DEFAULT`, which nothing read. Recipe v2 fixes the identity
+  precision. A deployment that still sets it starts as before.
+
 ## [0.11.1] - 2026-10-13
 
 ### Security
