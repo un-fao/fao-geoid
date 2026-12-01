@@ -4,6 +4,13 @@ All notable changes to GeoID are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.12.1] - 2026-12-02
+
+### Changed
+- Minting computes each geometry's hash once instead of twice, for single,
+  bulk and collection-scoped writes. In a local benchmark a 4,000-feature bulk
+  request dropped from 7.75 s to 6.20 s. No geoid changes.
+
 ## [0.12.0] - 2026-12-01
 
 ### Added
