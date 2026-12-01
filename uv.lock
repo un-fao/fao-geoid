@@ -7,6 +7,12 @@ resolution-markers = [
     "python_full_version < '3.13'",
 ]
 
+[manifest]
+members = [
+    "fao-geoid",
+    "geoid",
+]
+
 [[package]]
 name = "alembic"
 version = "1.18.4"
@@ -473,6 +479,26 @@ wheels = [
 ]
 
 [[package]]
+name = "fao-geoid"
+version = "0.1.0"
+source = { editable = "packages/fao-geoid" }
+
+[package.optional-dependencies]
+geometry = [
+    { name = "shapely" },
+]
+http = [
+    { name = "httpx" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "httpx", marker = "extra == 'http'", specifier = ">=0.27" },
+    { name = "shapely", marker = "extra == 'geometry'", specifier = ">=2.1" },
+]
+provides-extras = ["http", "geometry"]
+
+[[package]]
 name = "fastapi"
 version = "0.136.3"
 source = { registry = "https://pypi.org/simple" }
@@ -508,6 +534,7 @@ source = { editable = "." }
 dependencies = [
     { name = "alembic" },
     { name = "asyncpg" },
+    { name = "fao-geoid" },
     { name = "fastapi" },
     { name = "geoalchemy2" },
     { name = "geojson-pydantic" },
@@ -544,6 +571,7 @@ dev = [
 requires-dist = [
     { name = "alembic", specifier = ">=1.14" },
     { name = "asyncpg", specifier = ">=0.30" },
+    { name = "fao-geoid", editable = "packages/fao-geoid" },
     { name = "fastapi", specifier = ">=0.121,<1.0" },
     { name = "geoalchemy2", specifier = ">=0.16" },
     { name = "geojson-pydantic", specifier = ">=2.1,<2.2" },

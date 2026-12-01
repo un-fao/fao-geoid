@@ -1,0 +1,3 @@
+# Frozen identity recipe (ADR-011): its sha256 is pinned, so every checkout must
+# hash the same bytes, including Windows with core.autocrlf.
+packages/fao-geoid/src/fao_geoid/_identity.py text eol=lf
