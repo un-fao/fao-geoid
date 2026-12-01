@@ -18,6 +18,7 @@ import pytest
 from fastapi.routing import APIRoute
 
 from geoid.config import get_settings
+from geoid.db import get_session
 from geoid.main import create_app
 from geoid.schemas.collection import CollectionCreate
 from geoid.schemas.place import BulkFeatureCollection, PlaceCreate
@@ -227,3 +228,37 @@ def test_every_mutating_route_is_in_the_authorized_inventory():
         ("POST", "/manage/collections"),
         ("POST", "/bulk_resolve"),
     }
+
+
+def _dependencies(dependant):
+    for dependency in dependant.dependencies:
+        yield dependency
+        yield from _dependencies(dependency)
+
+
+# Read-only public lookups: nothing to commit, so the request scope keeps the
+# commit round trip off their response path.
+_READ_ONLY_SESSION_ROUTES = {"GET /{geoid}", "POST /bulk_resolve"}
+
+
+def test_every_session_dependency_commits_before_the_response():
+    """The default request scope runs ``get_session``'s commit after the response is sent."""
+    scopes: dict[str, list[str]] = {}
+    for route in create_app().routes:
+        if not isinstance(route, APIRoute):
+            continue
+        for dependency in _dependencies(route.dependant):
+            if dependency.call is get_session:
+                for method in route.methods:
+                    scopes.setdefault(f"{method} {route.path}", []).append(
+                        dependency.scope or "request"
+                    )
+    offenders = {
+        route: found
+        for route, found in scopes.items()
+        if route not in _READ_ONLY_SESSION_ROUTES and set(found) != {"function"}
+    }
+    assert offenders == {}, f'use Depends(get_session, scope="function"): {offenders}'
+    assert {route: set(scopes[route]) for route in _READ_ONLY_SESSION_ROUTES} == dict.fromkeys(
+        _READ_ONLY_SESSION_ROUTES, {"request"}
+    )
