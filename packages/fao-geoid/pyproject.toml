@@ -7,7 +7,7 @@ requires-python = ">=3.11"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 authors = [{ name = "FAO GeoID Team" }]
-keywords = ["geospatial", "geoid", "geojson", "identifier", "fao"]
+keywords = ["geospatial", "geoid", "geojson", "wkt", "ogc", "identifier", "digital-public-good", "fao"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Science/Research",
