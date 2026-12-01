@@ -220,6 +220,25 @@ async def test_post_wkt_string_mints_geoid(client):
     assert feat["geometry"]["type"] == "Polygon"
 
 
+@pytest.mark.parametrize(
+    "wkt",
+    [
+        "CIRCULARSTRING(0 0,1 1,2 0)",
+        "MULTIPOINT (EMPTY, (2 3))",
+        "POINT Z (0 0 NaN)",
+        "GEOMETRYCOLLECTION (MULTIPOINT (EMPTY, (2 3)))",
+        "GEOMETRYCOLLECTION (CIRCULARSTRING (0 0, 1 1, 2 0))",
+        "MULTIPOINT Z (0 0 NaN, 1 1 NaN)",
+        "LINESTRING (0 0, 1 NaN)",
+        "POINTS (1 2)",
+        "POINT EMPTY",
+    ],
+)
+async def test_post_undecodable_wkt_answers_422(client, wkt):
+    resp = await client.post("/items", json=_wkt_feature(wkt))
+    assert resp.status_code == 422, resp.text
+
+
 async def test_wkt_then_equivalent_geojson_yields_the_same_geoid(client, unit_square_ccw):
     # Parity: a WKT polygon and the equivalent GeoJSON polygon are the SAME geometry
     # -> one geoid, returned to both submissions.

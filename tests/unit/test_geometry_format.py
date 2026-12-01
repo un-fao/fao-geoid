@@ -7,10 +7,13 @@ precedence matrix (``?f=`` overrides ``Accept``; unknown ``?f=`` raises).
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from geoid.domain.geometry_format import (
     GeometryFormat,
+    _check_wkt_text,
     decode_geometry,
     encode_geometry,
     negotiate_format,
@@ -45,11 +48,111 @@ def test_decode_wkt_multipolygon_to_geojson_dict():
     assert result["type"] == "MultiPolygon"
 
 
-def test_decode_wkt_3d_keeps_z_ordinate():
-    # WKT/GeoJSON symmetry: geojson-pydantic accepts Position3D, so Z is preserved.
-    result = decode_geometry("POLYGON Z ((0 0 1,1 0 1,1 1 1,0 1 1,0 0 1))")
-    assert result["type"] == "Polygon"
-    assert result["coordinates"][0][0] == (0.0, 0.0, 1.0)
+@pytest.mark.parametrize(
+    "wkt",
+    [
+        "POLYGON Z ((0 0 1,1 0 1,1 1 1,0 1 1,0 0 1))",
+        "POINT Z (0 0 NaN)",
+        "POINT ZM (1 2 3 4)",
+        # GEOS infers XY for these NaN third ordinates, so only the text shows them.
+        "MULTIPOINT Z (0 0 NaN, 1 1 NaN)",
+        "MULTIPOINT ZM (0 0 NaN NaN, 1 1 NaN NaN)",
+        "MULTIPOINT (0 0 NaN, 1 1 NaN)",
+        "MULTIPOINT Z EMPTY",
+    ],
+)
+def test_decode_rejects_z_wkt_with_the_2d_only_message(wkt):
+    with pytest.raises(ValueError, match=r"3D \(Z\) coordinates are not supported"):
+        decode_geometry(wkt)
+
+
+def test_decode_rejects_measured_wkt_with_the_measured_message():
+    with pytest.raises(ValueError, match=r"measured \(M\) coordinates are not supported"):
+        decode_geometry("POINT M (1 2 3)")
+
+
+@pytest.mark.parametrize(
+    "wkt",
+    ["CIRCULARSTRING(0 0,1 1,2 0)", "CURVEPOLYGON(CIRCULARSTRING(0 0,1 1,2 0,1 -1,0 0))"],
+)
+def test_decode_rejects_curved_wkt_as_invalid(wkt):
+    with pytest.raises(ValueError, match="invalid WKT geometry"):
+        decode_geometry(wkt)
+
+
+@pytest.mark.parametrize(
+    "wkt",
+    [
+        "MULTIPOINT (EMPTY, (2 3))",
+        "MULTIPOINT ((2 3), EMPTY)",
+        "MULTIPOLYGON (EMPTY, ((0 0,1 0,1 1,0 1,0 0)))",
+    ],
+)
+def test_decode_rejects_multi_geometry_with_an_empty_member(wkt):
+    with pytest.raises(ValueError, match="empty member"):
+        decode_geometry(wkt)
+
+
+@pytest.mark.parametrize(
+    ("wkt", "message"),
+    [
+        ("POINTS (1 2)", "unknown geometry type"),  # GEOS matches type names by prefix
+        ("POINT (1 2)\x00 trailing", "control character"),  # GEOS stops at the NUL
+        ("POINT (NaN NaN)", "finite"),
+        ("LINESTRING (0 0, 1 NaN)", "finite"),  # NaN would break the 422 body
+        ("POLYGON ((0 0, 1 0, 1 inf, 0 0))", "finite"),
+    ],
+)
+def test_decode_rejects_wkt_text_geos_would_misread(wkt, message):
+    with pytest.raises(ValueError, match=message):
+        decode_geometry(wkt)
+
+
+@pytest.mark.parametrize(
+    ("wkt", "message"),
+    [
+        ("POINT\u00a0EMPTY (1 2)", "ASCII"),  # Python splits on U+00A0, GEOS does not
+        ("POINT EMPTY (1 2)", "empty"),
+        ("POINT (1 2), (3 4)", "after the geometry"),  # GEOS < 3.12 ignores the tail
+        ("POLYGON ((0 0, 1 0, 1 1, 0 0)) (5 5)", "after the geometry"),
+        ("POINT (1 2))", "after the geometry"),
+        ("POLYGON ((10 10, 11", "unbalanced"),
+        ("POINT (1 2 metres)", "non-numeric"),  # not the altitude message
+        ("POINT (-Inf 0)", "finite"),
+        ("POINT (1 2 infinity)", "3D \\(Z\\)"),  # a number, so a dimension
+        ("POINT (1 2 3_0)", "non-numeric"),  # float() accepts underscores, GeoID does not
+        ("POINT (1 2)\x1c", "control character"),  # Python strips it, GEOS does not
+        ("POINT EMPTY", "empty"),  # shapely 2.0 cannot map an empty point
+        ("MULTIPOLYGON EMPTY", "empty"),
+    ],
+)
+def test_wkt_text_check_rejects_without_relying_on_geos(wkt, message):
+    # Called directly: a strict GEOS build would mask a regression in decode().
+    with pytest.raises(ValueError, match=message):
+        _check_wkt_text(wkt)
+
+
+def test_wkt_text_check_rejects_a_long_malformed_coordinate_quickly():
+    # CPU time, not wall time: a descheduled worker must not fail a correct check.
+    started = time.thread_time()
+    with pytest.raises(ValueError, match="non-numeric"):
+        _check_wkt_text(f"POINT (1 {'9' * 100_000}x)")
+    assert time.thread_time() - started < 1.0
+
+
+@pytest.mark.parametrize("value", ["1", "-1.", ".5", "+1e5", "1.5E-3"])
+def test_wkt_text_check_accepts_decimal_numbers(value):
+    _check_wkt_text(f"POINT ({value} 0)")
+
+
+@pytest.mark.parametrize("value", ["3_0", "1.2.3", "e5", ".", "1e", "+", "0x10"])
+def test_wkt_text_check_accepts_only_decimal_numbers(value):
+    with pytest.raises(ValueError, match="non-numeric"):
+        _check_wkt_text(f"POINT ({value} 0)")
+
+
+def test_decode_accepts_lowercase_and_scientific_notation():
+    assert decode_geometry("point (1e-1 -2.5E0)") == {"type": "Point", "coordinates": (0.1, -2.5)}
 
 
 def test_decode_rejects_ewkt():
@@ -67,12 +170,23 @@ def test_decode_rejects_garbage_string():
         decode_geometry("not wkt at all")
 
 
-def test_decode_geometrycollection_succeeds_at_codec_level():
-    # The codec parses any valid WKT; unsupported types (lines, GeometryCollection)
-    # are rejected one layer up by the schema's SupportedGeometry discriminator,
-    # not here — keeping the codec format-only and the rejection uniform with GeoJSON.
-    result = decode_geometry("GEOMETRYCOLLECTION(POINT(1 2))")
-    assert result["type"] == "GeometryCollection"
+def test_decode_linestring_succeeds_at_codec_level():
+    # Lines are rejected one layer up by the schema's SupportedGeometry
+    # discriminator, uniform with a GeoJSON line.
+    assert decode_geometry("LINESTRING (0 0, 1 1)")["type"] == "LineString"
+
+
+@pytest.mark.parametrize(
+    "wkt",
+    [
+        "GEOMETRYCOLLECTION(POINT(1 2))",
+        "GEOMETRYCOLLECTION (MULTIPOINT (EMPTY, (2 3)))",
+        "GEOMETRYCOLLECTION (CIRCULARSTRING (0 0, 1 1, 2 0))",
+    ],
+)
+def test_decode_rejects_geometrycollection(wkt):
+    with pytest.raises(ValueError, match="unsupported geometry type: GeometryCollection"):
+        decode_geometry(wkt)
 
 
 @pytest.mark.parametrize("bad", [None, 123, 4.5, ["POLYGON"]])
