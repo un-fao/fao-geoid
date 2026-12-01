@@ -50,3 +50,55 @@ jobs:
           --cov=fao_geoid
           --cov-report=term-missing
           --cov-fail-under=80
+
+  # The fao-geoid package against its built wheel on every OS, at the oldest and newest
+  # supported Python (pure Python, no compiled code):
+  # the frozen recipe must mint the pinned geoids everywhere (ADR-011). "core" has no
+  # extras installed, so it also proves the zero-dependency import path.
+  client:
+    name: fao-geoid (${{ matrix.os }}, py${{ matrix.python }}, ${{ matrix.extras }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        python: ["3.11", "3.14"]
+        extras: [core, all]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v8.2.0
+
+      - name: Build the wheel
+        run: uv build --package fao-geoid --wheel --out-dir dist
+
+      - name: Test the installed wheel
+        run: |
+          extras=""
+          [ "${{ matrix.extras }}" = all ] && extras="[http,geometry]"
+          wheel="fao-geoid${extras} @ ./$(ls dist/fao_geoid-*.whl)"
+          if [ -n "$extras" ]; then
+            # The extras' tests skip without them; fail loudly if they did not install.
+            uv run --isolated --no-project --python "${{ matrix.python }}" --with "$wheel" \
+              python -c "import httpx, shapely"
+          else
+            # Zero runtime dependencies: installing the wheel installs nothing else, and it
+            # mints there (pytest's own dependencies could mask one).
+            uv run --isolated --no-project --python "${{ matrix.python }}" --with "$wheel" \
+              python -I - <<'EOF'
+          import importlib.metadata as md
+          import fao_geoid
+          installed = sorted(d.metadata["Name"] for d in md.distributions())
+          assert installed == ["fao-geoid"], f"installed with the core wheel: {installed}"
+          square = {"type": "Polygon", "coordinates": [[[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]]]}
+          assert str(fao_geoid.mint(square)) == "169dc6c3-af8c-80d4-a0b3-436d1bbbde86"
+          EOF
+          fi
+          uv run --isolated --no-project --python "${{ matrix.python }}" \
+            --with "$wheel" --with pytest \
+            pytest packages/fao-geoid/tests -p no:cacheprovider
