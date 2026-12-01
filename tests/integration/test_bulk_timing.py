@@ -16,13 +16,36 @@ import time
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import text
 
 from geoid.config import Settings, get_settings
+from geoid.repositories import place_repo
 
 pytestmark = pytest.mark.integration
 
 _DEPLOYED_BULK_MAX = 4000  # deploy.yml sets GEOID_BULK_MAX_FEATURES=4000
 _CEILING_SECONDS = 180.0  # generous vs the deployed 600s window; prints actual
+
+
+async def test_insert_hashes_each_geometry_once(session):
+    await session.execute(text("SET LOCAL track_functions = 'all'"))
+    collection_id = await session.scalar(text("SELECT id FROM collection WHERE slug = 'public'"))
+    for expected_calls in (1, 2):  # first mint, then the idempotent repeat
+        await place_repo.insert_place(
+            session,
+            collection_id=collection_id,
+            geojson='{"type":"Point","coordinates":[12,40]}',
+            external_id=None,
+            provenance={},
+            originating_instance="test-instance",
+        )
+        calls = await session.scalar(
+            text(
+                "SELECT pg_stat_get_xact_function_calls("
+                "'geoid_geom_hash_default(geometry)'::regprocedure)"
+            )
+        )
+        assert calls == expected_calls
 
 
 def _distinct_square(i: int) -> dict:

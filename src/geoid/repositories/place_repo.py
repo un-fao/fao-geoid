@@ -143,7 +143,8 @@ async def insert_place(
     """
     insert_stmt = text(
         f"""
-        WITH calc AS (
+        WITH calc AS MATERIALIZED (
+            -- Inlining would compute the geometry hash again for geoid_from_geom_hash.
             SELECT g, geoid_geom_hash_default(g) AS h
             FROM (SELECT {_GEOM_EXPR} AS g) src
         ),
