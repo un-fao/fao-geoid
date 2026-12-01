@@ -5,7 +5,8 @@ Compute GeoID identifiers offline, and resolve or register them through the GeoI
 A geoid is a pure function of a geometry: the coordinates are snapped to a 1e-7° integer
 lattice, put in a canonical order, hashed with SHA-256 and stamped as a UUIDv8. This package
 ships the exact code the GeoID server runs, so the geoid you compute on your machine is the
-geoid the server returns when you register the same geometry.
+geoid a server on recipe v2 (migration 0008 and later) returns when you register the same
+geometry.
 
 ```bash
 pip install fao-geoid              # offline minting, no dependencies
@@ -66,8 +67,8 @@ with Client("https://example.org/geoid") as client:  # origin plus any path pref
 
 The client talks only to the public HTTP API; it has no database access. The server does the
 validation, deduplication and commit, and a successful response means the write is stored.
-Results are the API's JSON as plain dicts, so `geoid` is a string; compare with
-`str(mint(g)) == result["geoid"]`.
+Results are the API's JSON as plain dicts (WKT from `resolve(..., format="wkt")` is a string),
+so `geoid` is a string; compare with `str(mint(g)) == result["geoid"]`.
 
 - `register` sends only the geometry and the Feature `id` (as `external_id`; the keyword
   overrides it). Structured inputs are checked locally first. WKT strings are forwarded as
@@ -81,13 +82,15 @@ Results are the API's JSON as plain dicts, so `geoid` is a string; compare with
 - Network errors and 429, 502, 503 and 504 responses are retried (`retries=2`, with backoff, or
   after the response's `Retry-After`, up to 60 s). Other errors, and a success response the
   client cannot use (not JSON, or without the fields it reads), raise `APIError` with `.status`
-  and `.body`; network failures raise `TransportError`. Retrying a registration is safe: the same geometry always gets the
-  same geoid.
+  and `.body`; network failures raise `TransportError`. Retrying a registration is safe: the
+  same geometry always gets the same geoid.
 - If a batch request fails partway, the `APIError` or `TransportError` carries `.offset` (the
   input position where the failed chunk starts) and `.partial` (the merged results of the chunks
   before it). In `register_many`, every accepted row in `.partial` is already stored. After a
-  timeout the failed chunk may or may not have been stored; submit it again. An exception
-  raised by your own input iterator propagates as it is, after the earlier chunks were sent.
+  timeout the failed chunk may or may not have been stored; submit it again. In
+  `register_many`, an exception raised by your own input iterator propagates as it is, after
+  the earlier chunks were sent; `resolve_many` reads and checks every id before its first
+  request.
 - The base URL takes no credentials, query or fragment (httpx logs request URLs). Pass
   `http_client=httpx.Client(...)` for authentication, proxies or custom TLS. You keep ownership
   of it: `Client.close()` only closes a connection pool it created.
@@ -118,10 +121,10 @@ Two things to watch with big inputs:
 
 ## Stability
 
-The identity recipe is frozen (`RECIPE_VERSION == "v2"`). `mint`, `mint_many` and the server's
-registration and resolution routes return the same geoid for a geometry in every release. If a
-new recipe is ever introduced it will be opt-in, and every v2 geoid will stay resolvable. The
-decision record is ADR-011 in the GeoID repository.
+The identity recipe is frozen (`RECIPE_VERSION == "v2"`). `mint`, `mint_many` and the
+registration and resolution routes of a server on recipe v2 return the same geoid for a geometry
+in every release. If a new recipe is ever introduced it will be opt-in, and every v2 geoid will
+stay resolvable. The decision record is ADR-011 in the GeoID repository.
 
 ## License
 

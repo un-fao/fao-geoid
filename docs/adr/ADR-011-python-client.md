@@ -59,9 +59,10 @@ Offline, `mint(value)` returns a `UUID` and `mint_many(values)` a list of them. 
 `Client(base_url)` has `resolve`, `resolve_many`, `register` and `register_many`. The shape
 follows three rules:
 
-1. One function returns one output type. A GeoJSON geometry and a FeatureCollection are both
-   dicts, so letting the output follow the input (the array-library convention) would make the
-   return type depend on a dict's contents.
+1. A function's output type never depends on whether it was given one input or many. A GeoJSON
+   geometry and a FeatureCollection are both dicts, so letting the output follow the input (the
+   array-library convention) would make the return type depend on a dict's contents. The one
+   explicit switch is `resolve(..., format="wkt")`, which returns WKT text instead of a Feature.
 2. Single and batch are separate functions, named with a `_many` suffix. The remote contracts
    differ: a single registration answers 201 and a single resolve raises on 404, while the bulk
    routes answer 200 with partial results.
