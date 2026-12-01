@@ -1,6 +1,6 @@
 [project]
 name = "fao-geoid"
-version = "0.1.0"
+version = "0.1.1"
 description = "Compute GeoID identifiers offline, and resolve or register them through the GeoID API."
 readme = "README.md"
 requires-python = ">=3.11"
