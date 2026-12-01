@@ -166,6 +166,7 @@ def live_server(_migrated):
             "GEOID_OIDC_JWKS_URL",
             "GEOID_ENVIRONMENT",
             "GEOID_BULK_MAX_FEATURES",
+            "GEOID_BULK_RESOLVE_MAX_GEOIDS",
         ):
             patch.delenv(key, raising=False)
         patch.setattr(geoid.deps, "get_jwks_client", lambda: None)
@@ -187,15 +188,17 @@ def live_server(_migrated):
             time.sleep(0.05)
         yield f"http://127.0.0.1:{port}"
     finally:
-        if server is not None:
-            server.should_exit = True
-        if thread is not None:
-            thread.join(timeout=30)
-            if thread.is_alive():
-                raise RuntimeError("live_server thread did not exit; its DB pool may leak")
-        sock.close()
-        patch.undo()
-        get_settings.cache_clear()
+        try:
+            if server is not None:
+                server.should_exit = True
+            if thread is not None:
+                thread.join(timeout=30)
+                if thread.is_alive():
+                    raise RuntimeError("live_server thread did not exit; its DB pool may leak")
+        finally:
+            sock.close()
+            patch.undo()
+            get_settings.cache_clear()
 
 
 @pytest.fixture
