@@ -125,3 +125,31 @@ async def test_bulk_service_backstop_rejects_the_row_not_the_batch(session):
     )
     assert outcome.reason == "invalid_geometry"
     assert "identity precision" in outcome.detail
+
+
+# A MultiPolygon with an empty member passes geojson-pydantic, but the recipe has
+# no canonical form for a polygon without rings.
+_EMPTY_MEMBER = {
+    "type": "Feature",
+    "geometry": {"type": "MultiPolygon", "coordinates": [_GOOD_COORDS, []]},
+}
+
+
+async def test_multipolygon_with_empty_member_answers_422(client):
+    resp = await client.post("/items", json=_EMPTY_MEMBER)
+
+    assert resp.status_code == 422, resp.text
+    assert "polygon has no rings" in resp.text
+
+
+async def test_bulk_rejects_multipolygon_with_empty_member_as_schema_invalid(client):
+    resp = await client.post(
+        "/items/bulk",
+        json={"type": "FeatureCollection", "features": [_EMPTY_MEMBER, _feature(_GOOD_COORDS)]},
+    )
+
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert [r["index"] for r in body["rejected"]] == [0]
+    assert body["rejected"][0]["reason"] == "schema_invalid"
+    assert [a["index"] for a in body["accepted"]] == [1]
