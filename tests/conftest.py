@@ -53,9 +53,26 @@ def _docker_available() -> bool:
         return False  # installed but daemon down / unreachable
 
 
+# Release mode (GEOID_REQUIRE_DOCKER=1, set by the fao-geoid publish workflow): the
+# SQL-parity tests must actually run, so a missing Docker daemon and any skipped test
+# fail instead of skipping.
+_REQUIRE_DOCKER = os.environ.get("GEOID_REQUIRE_DOCKER") == "1"
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item, call):
+    outcome = yield
+    report = outcome.get_result()
+    if _REQUIRE_DOCKER and report.skipped:
+        report.outcome = "failed"
+        report.longrepr = f"skipped in release mode (GEOID_REQUIRE_DOCKER=1): {report.longrepr}"
+
+
 @pytest.fixture(scope="session")
 def _postgis():
     if not _docker_available():
+        if _REQUIRE_DOCKER:
+            pytest.fail("Docker is not available and GEOID_REQUIRE_DOCKER=1")
         pytest.skip("Docker is not available; skipping PostGIS integration tests")
     from testcontainers.postgres import PostgresContainer
 

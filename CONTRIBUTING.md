@@ -107,6 +107,36 @@ Maintainers only:
 `CHANGELOG.md` is the single source of truth; the GitHub Release body is derived from its version
 section.
 
+## The fao-geoid package
+
+`packages/fao-geoid/` is a uv workspace member: `uv sync` installs it, the server depends on it,
+and `uv run pytest` runs its tests with the rest. Its core must stay free of runtime dependencies;
+httpx and shapely are optional extras, imported only when used.
+
+`packages/fao-geoid/src/fao_geoid/_identity.py` is the identity recipe and is frozen
+([ADR-011](docs/adr/ADR-011-python-client.md)). A test pins its sha256, ruff skips it, and
+`.gitattributes` keeps its line endings LF. Do not edit it; a change can alter geoids.
+
+Before the first release, a repository administrator sets up publishing once:
+
+- Add a tag ruleset that lets only release maintainers create, update or delete `client-v*`
+  tags.
+- Create the `testpypi` and `pypi` GitHub environments, allow each to deploy only from
+  `client-v*` tags, and add a required reviewer to `pypi`. GitHub creates a missing environment
+  without protection, so check these rules are in place before pushing a tag.
+- On TestPyPI and on PyPI, register `publish-client.yml` as a trusted publisher for the
+  `fao-geoid` project, with the matching environment name.
+
+To release the package (maintainers only):
+
+1. Bump `project.version` in `packages/fao-geoid/pyproject.toml`, run `uv lock`, and merge.
+2. Tag a commit on the default branch `client-vX.Y.Z` and push the tag. Do not create a GitHub
+   Release.
+3. The publish workflow builds once, checks that the tagged commit is on the default branch and
+   that the tag matches the built files, tests the wheel on Linux, macOS and Windows, runs the
+   SQL parity tests, publishes to TestPyPI, installs from there, and then waits for a reviewer
+   to approve the PyPI upload.
+
 ## Documentation
 
 The tracked docs are the ADRs under `docs/adr/`. Keep `README.md` and `CHANGELOG.md` current when a
