@@ -10,7 +10,7 @@ keywords = ["geospatial", "ogc", "postgis", "registry", "fao"]
 
 dependencies = [
     # Web framework + server
-    "fastapi>=0.115,<1.0",
+    "fastapi>=0.121,<1.0",  # 0.121: Depends(..., scope="function")
     "uvicorn[standard]>=0.32",
     # Async DB stack
     "sqlalchemy[asyncio]>=2.0.36",

@@ -135,6 +135,69 @@ async def db_clean(_migrated):
     await dispose_engine()
 
 
+@pytest.fixture(scope="module")
+def live_server(_migrated):
+    """A real uvicorn server on 127.0.0.1, in a background thread with its own loop.
+
+    The app lifespan owns pool creation and disposal on that loop, so tests in this
+    module must not touch ``geoid.db`` from the main thread while it runs. Settings
+    are pinned anonymous: ``.env`` is bypassed, OIDC is unset and the JWKS provider
+    returns ``None``, so startup never fetches a JWKS URL even when a developer's
+    ``.env`` configures one. Clients should pass ``trust_env=False`` so a developer
+    proxy cannot intercept loopback traffic.
+    """
+    import socket
+    import threading
+    import time
+
+    import uvicorn
+
+    import geoid.deps
+    from geoid.config import Settings, get_settings
+    from geoid.main import create_app
+
+    patch = pytest.MonkeyPatch()
+    sock = socket.socket()
+    server = thread = None
+    try:
+        patch.setitem(Settings.model_config, "env_file", None)
+        for key in (
+            "GEOID_OIDC_ISSUER",
+            "GEOID_OIDC_JWKS_URL",
+            "GEOID_ENVIRONMENT",
+            "GEOID_BULK_MAX_FEATURES",
+        ):
+            patch.delenv(key, raising=False)
+        patch.setattr(geoid.deps, "get_jwks_client", lambda: None)
+        get_settings.cache_clear()
+
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+        server = uvicorn.Server(
+            uvicorn.Config(
+                create_app(), log_level="warning", lifespan="on", timeout_graceful_shutdown=10
+            )
+        )
+        thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
+        thread.start()
+        deadline = time.monotonic() + 30
+        while not server.started:
+            if not thread.is_alive() or time.monotonic() > deadline:
+                raise RuntimeError("live_server failed to start")
+            time.sleep(0.05)
+        yield f"http://127.0.0.1:{port}"
+    finally:
+        if server is not None:
+            server.should_exit = True
+        if thread is not None:
+            thread.join(timeout=30)
+            if thread.is_alive():
+                raise RuntimeError("live_server thread did not exit; its DB pool may leak")
+        sock.close()
+        patch.undo()
+        get_settings.cache_clear()
+
+
 @pytest.fixture
 async def session(db_clean):
     """A raw async DB session (for repository / SQL-recipe tests)."""

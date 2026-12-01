@@ -77,7 +77,9 @@ minted or matched to its existing geoid exactly as a single mint would be. The r
 identical geometries within a batch all receive the same geoid. The FAO-hosted instance accepts
 up to 4,000 features per request; a self-hosted instance defaults to 1,000
 (`GEOID_BULK_MAX_FEATURES`). Larger requests are refused with `413`, never truncated. Processing
-time grows with batch size, so keep the client timeout generous for large batches. An
+time grows with batch size, so keep the client timeout generous for large batches. A received
+report means the accepted features are stored. After a timeout or disconnect the outcome is
+unknown; submitting the batch again is safe and returns the same geoids. An
 asynchronous, storage-based ingestion path for very large datasets (upload a file, then poll a
 job) is planned but not available yet.
 

@@ -77,7 +77,7 @@ async def create_grant(
     collection_id: str,
     body: GrantCreate,
     principal: Principal = Depends(require_principal),
-    session: AsyncSession = Depends(get_session),
+    session: AsyncSession = Depends(get_session, scope="function"),
 ) -> GrantOut:
     collection = await _require_manageable(session, collection_id, principal)
     # 401→404→403 precedence is _require_manageable's; only then the owner-role
@@ -112,7 +112,7 @@ async def create_grant(
 async def list_grants(
     collection_id: str,
     principal: Principal = Depends(require_principal),
-    session: AsyncSession = Depends(get_session),
+    session: AsyncSession = Depends(get_session, scope="function"),
 ) -> list[GrantOut]:
     collection = await _require_manageable(session, collection_id, principal)
     grants = await grant_repo.list_grants(session, collection.id)
@@ -128,7 +128,7 @@ async def delete_grant(
     collection_id: str,
     email: str,
     principal: Principal = Depends(require_principal),
-    session: AsyncSession = Depends(get_session),
+    session: AsyncSession = Depends(get_session, scope="function"),
 ) -> Response:
     collection = await _require_manageable(session, collection_id, principal)
     existing = await grant_repo.get_grant(session, collection.id, email)
