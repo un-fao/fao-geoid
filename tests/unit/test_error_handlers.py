@@ -1,4 +1,4 @@
-"""Unit tests for the global DBAPIError handler (no DB, no Docker).
+"""Unit tests for the global database-error handlers (no DB, no Docker).
 
 A NUL byte in a request string (percent-00 path param, \\u0000 body member)
 reaches Postgres and dies with SQLSTATE 22021 (character_not_in_repertoire) —
@@ -10,9 +10,12 @@ ServerErrorMiddleware) is preserved.
 from __future__ import annotations
 
 import json
+import logging
 
 import pytest
-from fastapi import FastAPI
+from asyncpg.exceptions import DiskFullError, TooManyConnectionsError
+from fastapi import Depends, FastAPI
+from httpx import ASGITransport, AsyncClient
 from sqlalchemy.exc import DBAPIError
 
 from geoid.api.errors import register_exception_handlers
@@ -49,3 +52,61 @@ async def test_other_sqlstate_reraises_original_exception(dbapi_handler):
     with pytest.raises(DBAPIError) as exc_info:
         await dbapi_handler(None, exc)
     assert exc_info.value is exc
+
+
+# --- Connection-slot exhaustion (SQLSTATE 53300) ------------------------------
+#
+# asyncpg raises TooManyConnectionsError at connect time and SQLAlchemy does not
+# wrap it, so the raw driver exception reaches the app. It is transient capacity:
+# 503 + Retry-After, one ERROR log line, and no driver detail in the body.
+
+
+def _app_raising(exc: Exception) -> FastAPI:
+    async def _open_connection() -> None:
+        raise exc
+
+    app = FastAPI()
+    register_exception_handlers(app)
+
+    @app.get("/probe", dependencies=[Depends(_open_connection)])
+    async def _probe() -> dict:
+        return {}
+
+    return app
+
+
+async def test_too_many_connections_maps_to_503_with_retry_after(caplog):
+    exc = TooManyConnectionsError(
+        "remaining connection slots are reserved for roles with the SUPERUSER attribute"
+    )
+    transport = ASGITransport(app=_app_raising(exc))
+
+    with caplog.at_level(logging.ERROR, logger="geoid.api.errors"):
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            response = await client.get("/probe")
+
+    assert response.status_code == 503
+    assert response.headers["Retry-After"] == "5"
+    assert response.json() == {
+        "code": 503,
+        "message": "database temporarily unavailable; retry shortly",
+    }
+    assert "SUPERUSER" not in response.text
+    assert "slots" not in response.text
+    records = [r for r in caplog.records if r.name == "geoid.api.errors"]
+    assert len(records) == 1
+    assert records[0].levelno == logging.ERROR
+    assert "53300" in records[0].getMessage()
+    assert "GET /probe" in records[0].getMessage()
+    assert records[0].exc_info is None
+
+
+async def test_other_postgres_resource_error_still_500s():
+    transport = ASGITransport(
+        app=_app_raising(DiskFullError("could not extend file")), raise_app_exceptions=False
+    )
+
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.get("/probe")
+
+    assert response.status_code == 500
