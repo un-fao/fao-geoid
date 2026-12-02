@@ -11,12 +11,14 @@ from __future__ import annotations
 import asyncio
 import logging
 
+from asyncpg.exceptions import TooManyConnectionsError
 from fastapi import APIRouter, Response, status
 from sqlalchemy import text
 from sqlalchemy.exc import InterfaceError, OperationalError
 from sqlalchemy.exc import TimeoutError as SQLAlchemyTimeoutError
 
 from geoid import __version__
+from geoid.api.errors import DB_CAPACITY_RETRY_AFTER_S
 from geoid.db import get_sessionmaker
 from geoid.schemas.health import HealthStatus
 
@@ -32,7 +34,16 @@ _PROBE_TIMEOUT_S = 5.0
 # The infra-only set the lifespan tolerates, plus pool-checkout exhaustion.
 # Builtin TimeoutError (raised by asyncio.timeout) is an OSError subclass
 # (3.10+), so the timeout guard is covered. Programming errors propagate as 500.
-_DB_ERRORS = (OperationalError, InterfaceError, SQLAlchemyTimeoutError, OSError)
+_DB_ERRORS = (
+    OperationalError,
+    InterfaceError,
+    TooManyConnectionsError,
+    SQLAlchemyTimeoutError,
+    OSError,
+)
+# Out of connections (server slots or the app's pool): frees up as in-flight
+# requests finish, so advertise a retry. An unreachable DB has no such estimate.
+_CAPACITY_ERRORS = (TooManyConnectionsError, SQLAlchemyTimeoutError)
 
 
 @router.get(
@@ -51,6 +62,8 @@ async def health(response: Response) -> HealthStatus:
         # Full message goes to the log only — asyncpg messages embed host/user.
         logger.warning("health: DB probe failed: %s", exc)
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+        if isinstance(exc, _CAPACITY_ERRORS):
+            response.headers["Retry-After"] = str(DB_CAPACITY_RETRY_AFTER_S)
         return HealthStatus(
             status="unavailable", db="down", version=__version__, detail=type(exc).__name__
         )

@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from contextlib import asynccontextmanager
 
+from asyncpg.exceptions import TooManyConnectionsError
 from fastapi import Depends, FastAPI
 from fastapi.routing import APIRoute
 from sqlalchemy.exc import InterfaceError, OperationalError
@@ -75,8 +76,8 @@ async def lifespan(app: FastAPI):
             await ensure_public_collection(session, settings)
             await session.commit()
         logger.info("bootstrap: ensured public collection %r", settings.public_collection)
-    except (OperationalError, InterfaceError, OSError) as exc:
-        # Tolerate only a not-ready DB; let programming errors propagate.
+    except (OperationalError, InterfaceError, TooManyConnectionsError, OSError) as exc:
+        # Tolerate only a not-ready or full DB; let programming errors propagate.
         logger.warning("bootstrap skipped (DB not ready?): %s", exc)
     await _prefetch_jwks()
     yield

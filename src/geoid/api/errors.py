@@ -13,6 +13,7 @@ Constraint→HTTP mapping (DB is the source of truth; switch on constraint_name)
     immutability (restrict_violation)       -> 409
     NUL byte in an input string (22021)     -> 422 "invalid characters in input (NUL)"
     connection slots exhausted (53300)      -> 503 + Retry-After
+    connection pool checkout timeout        -> 503 + Retry-After
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ from asyncpg.exceptions import TooManyConnectionsError
 from fastapi import FastAPI, Request, status
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import DBAPIError, IntegrityError
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 
 from geoid.models import (
     PK_GEOID_REGISTRY,
@@ -55,7 +57,7 @@ from geoid.services.exceptions import (
 
 logger = logging.getLogger(__name__)
 
-_CONNECTION_LIMIT_RETRY_AFTER_S = 5
+DB_CAPACITY_RETRY_AFTER_S = 5
 
 
 def _error(status_code: int, message: str, **extra: object) -> JSONResponse:
@@ -63,6 +65,15 @@ def _error(status_code: int, message: str, **extra: object) -> JSONResponse:
         status_code=status_code,
         content={"code": status_code, "message": message, **extra},
     )
+
+
+def _retry_later() -> JSONResponse:
+    response = _error(
+        status.HTTP_503_SERVICE_UNAVAILABLE,
+        "database temporarily unavailable; retry shortly",
+    )
+    response.headers["Retry-After"] = str(DB_CAPACITY_RETRY_AFTER_S)
+    return response
 
 
 def register_exception_handlers(app: FastAPI) -> None:
@@ -196,12 +207,19 @@ def register_exception_handlers(app: FastAPI) -> None:
             request.url.path,
             exc,
         )
-        response = _error(
-            status.HTTP_503_SERVICE_UNAVAILABLE,
-            "database temporarily unavailable; retry shortly",
+        return _retry_later()
+
+    @app.exception_handler(PoolTimeoutError)
+    async def _pool_timeout(request: Request, exc: PoolTimeoutError) -> JSONResponse:
+        # Every pooled connection stayed checked out for pool_timeout. Same
+        # transient condition as 53300; the pool size/overflow detail stays in the log.
+        logger.error(
+            "database connection pool exhausted on %s %s: %s",
+            request.method,
+            request.url.path,
+            exc,
         )
-        response.headers["Retry-After"] = str(_CONNECTION_LIMIT_RETRY_AFTER_S)
-        return response
+        return _retry_later()
 
     @app.exception_handler(DBAPIError)
     async def _dbapi(_: Request, exc: DBAPIError) -> JSONResponse:

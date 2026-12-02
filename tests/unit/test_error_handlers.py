@@ -17,6 +17,7 @@ from asyncpg.exceptions import DiskFullError, TooManyConnectionsError
 from fastapi import Depends, FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 
 from geoid.api.errors import register_exception_handlers
 
@@ -54,11 +55,13 @@ async def test_other_sqlstate_reraises_original_exception(dbapi_handler):
     assert exc_info.value is exc
 
 
-# --- Connection-slot exhaustion (SQLSTATE 53300) ------------------------------
+# --- Database capacity: slot exhaustion (53300) and pool checkout timeout -----
 #
 # asyncpg raises TooManyConnectionsError at connect time and SQLAlchemy does not
-# wrap it, so the raw driver exception reaches the app. It is transient capacity:
-# 503 + Retry-After, one ERROR log line, and no driver detail in the body.
+# wrap it, so the raw driver exception reaches the app. A pool checkout that
+# waits past pool_timeout raises sqlalchemy.exc.TimeoutError, which is not a
+# DBAPIError either. Both are transient capacity: 503 + Retry-After, one ERROR
+# log line, and no driver or pool detail in the body.
 
 
 def _app_raising(exc: Exception) -> FastAPI:
@@ -75,10 +78,26 @@ def _app_raising(exc: Exception) -> FastAPI:
     return app
 
 
-async def test_too_many_connections_maps_to_503_with_retry_after(caplog):
-    exc = TooManyConnectionsError(
-        "remaining connection slots are reserved for roles with the SUPERUSER attribute"
-    )
+@pytest.mark.parametrize(
+    ("exc", "log_marker"),
+    [
+        pytest.param(
+            TooManyConnectionsError(
+                "remaining connection slots are reserved for roles with the SUPERUSER attribute"
+            ),
+            "53300",
+            id="too-many-connections",
+        ),
+        pytest.param(
+            PoolTimeoutError(
+                "QueuePool limit of size 5 overflow 15 reached, connection timed out, timeout 30.00"
+            ),
+            "pool exhausted",
+            id="pool-checkout-timeout",
+        ),
+    ],
+)
+async def test_db_capacity_error_maps_to_503_with_retry_after(caplog, exc, log_marker):
     transport = ASGITransport(app=_app_raising(exc))
 
     with caplog.at_level(logging.ERROR, logger="geoid.api.errors"):
@@ -91,12 +110,12 @@ async def test_too_many_connections_maps_to_503_with_retry_after(caplog):
         "code": 503,
         "message": "database temporarily unavailable; retry shortly",
     }
-    assert "SUPERUSER" not in response.text
-    assert "slots" not in response.text
+    for driver_text in ("SUPERUSER", "slots", "QueuePool", "overflow"):
+        assert driver_text not in response.text
     records = [r for r in caplog.records if r.name == "geoid.api.errors"]
     assert len(records) == 1
     assert records[0].levelno == logging.ERROR
-    assert "53300" in records[0].getMessage()
+    assert log_marker in records[0].getMessage()
     assert "GET /probe" in records[0].getMessage()
     assert records[0].exc_info is None
 
