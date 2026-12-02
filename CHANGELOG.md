@@ -4,6 +4,20 @@ All notable changes to GeoID are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.12.3] - 2026-12-02
+
+### Fixed
+- When every pooled database connection stays busy past the pool timeout,
+  routes answer `503` with `Retry-After: 5` instead of a `500` with a
+  traceback. The body matches the no-free-slots `503`, and the pool figures go
+  only to the server log.
+- `GET /health` returns its documented health body (`status`, `db`,
+  `version`, `detail`) when the database has no free connections, and adds
+  `Retry-After: 5`. An unreachable database still answers `503` without the
+  header.
+- An instance that starts while the database has no free connections now
+  skips the startup bootstrap and serves requests instead of failing to start.
+
 ## [0.12.2] - 2026-12-02
 
 ### Fixed
