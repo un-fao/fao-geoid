@@ -36,6 +36,9 @@ Developed by FAO under the [Open Foris Initiative](https://openforis.org).
 Interactive docs live at `/docs` on a running instance. The examples below assume
 `http://localhost:8000` (see [Quickstart](#quickstart)).
 
+If the database has no free connections, any route answers `503` with a `Retry-After` header.
+Wait that many seconds and send the request again.
+
 ### Mint
 
 ```bash

@@ -4,6 +4,14 @@ All notable changes to GeoID are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.12.2] - 2026-12-02
+
+### Fixed
+- When the database has no free connection slots, every route answers `503`
+  with `Retry-After: 5` instead of a `500`. The body carries no database
+  detail, and the server logs one ERROR line without a traceback. The
+  `fao-geoid` client already retries `503` and honours `Retry-After`.
+
 ## [0.12.1] - 2026-12-02
 
 ### Changed
