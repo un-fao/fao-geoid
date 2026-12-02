@@ -12,12 +12,14 @@ Constraint→HTTP mapping (DB is the source of truth; switch on constraint_name)
     invalid / unsupported-type / empty geom -> 422 with ST_IsValidReason
     immutability (restrict_violation)       -> 409
     NUL byte in an input string (22021)     -> 422 "invalid characters in input (NUL)"
+    connection slots exhausted (53300)      -> 503 + Retry-After
 """
 
 from __future__ import annotations
 
 import logging
 
+from asyncpg.exceptions import TooManyConnectionsError
 from fastapi import FastAPI, Request, status
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import DBAPIError, IntegrityError
@@ -52,6 +54,8 @@ from geoid.services.exceptions import (
 )
 
 logger = logging.getLogger(__name__)
+
+_CONNECTION_LIMIT_RETRY_AFTER_S = 5
 
 
 def _error(status_code: int, message: str, **extra: object) -> JSONResponse:
@@ -179,6 +183,25 @@ def register_exception_handlers(app: FastAPI) -> None:
             exc_info=exc,
         )
         return _error(status.HTTP_500_INTERNAL_SERVER_ERROR, "internal error")
+
+    @app.exception_handler(TooManyConnectionsError)
+    async def _connection_limit(request: Request, exc: TooManyConnectionsError) -> JSONResponse:
+        # asyncpg raises this at connect time and SQLAlchemy passes it through
+        # unwrapped, so it never reaches the DBAPIError handler below. Transient
+        # capacity, not a server bug: one log line, no traceback, and the driver
+        # message stays out of the body.
+        logger.error(
+            "database connection limit reached (53300) on %s %s: %s",
+            request.method,
+            request.url.path,
+            exc,
+        )
+        response = _error(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "database temporarily unavailable; retry shortly",
+        )
+        response.headers["Retry-After"] = str(_CONNECTION_LIMIT_RETRY_AFTER_S)
+        return response
 
     @app.exception_handler(DBAPIError)
     async def _dbapi(_: Request, exc: DBAPIError) -> JSONResponse:
