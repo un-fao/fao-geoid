@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 
 import pytest
+from asyncpg.exceptions import TooManyConnectionsError
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.exc import TimeoutError as SQLAlchemyTimeoutError
@@ -80,6 +81,8 @@ async def test_health_db_down_returns_503(monkeypatch):
     assert body["detail"] == "OperationalError"
     # The error class name only — never the message, which can embed host/user/DSN.
     assert "localhost" not in response.text
+    # Unreachable DB: no expected recovery time to advertise.
+    assert "Retry-After" not in response.headers
 
 
 async def test_health_pool_timeout_returns_503(monkeypatch):
@@ -92,6 +95,25 @@ async def test_health_pool_timeout_returns_503(monkeypatch):
     body = response.json()
     assert body["db"] == "down"
     assert body["detail"] == "TimeoutError"
+    assert response.headers["Retry-After"] == "5"
+
+
+async def test_health_too_many_connections_returns_health_body_503(monkeypatch):
+    async def execute(statement):
+        raise TooManyConnectionsError(
+            "remaining connection slots are reserved for roles with the SUPERUSER attribute"
+        )
+
+    response = await _request_health(monkeypatch, execute)
+
+    assert response.status_code == 503
+    assert response.json() == {
+        "status": "unavailable",
+        "db": "down",
+        "version": __version__,
+        "detail": "TooManyConnectionsError",
+    }
+    assert response.headers["Retry-After"] == "5"
 
 
 async def test_health_hung_db_returns_503(monkeypatch):
