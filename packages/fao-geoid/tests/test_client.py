@@ -169,7 +169,7 @@ def test_register_many_maps_indices_across_chunks_and_local_rejects(client, api)
     ]
     assert report["rejected"][0]["index"] == 1
     assert report["rejected"][0]["reason"] == "schema_invalid"
-    assert "out of bounds" in report["rejected"][0]["detail"]
+    assert "latitude out of range" in report["rejected"][0]["detail"]
     assert [len(b["features"]) for b in api.bodies()] == [1, 2, 1]
 
 

@@ -60,8 +60,14 @@ _STRUCTURED = {
     "point_one_ordinate": _feature({"type": "Point", "coordinates": [1]}),
     "point_nested": _feature({"type": "Point", "coordinates": [[1, 2]]}),
     "point_null": _feature({"type": "Point", "coordinates": None}),
+    # ADR-012: longitude is cyclic and unbounded; latitude stays within [-90, 90].
     "lon_out_of_bounds": _feature({"type": "Point", "coordinates": [180.0000001, 0]}),
+    "lon_far_out_of_bounds": _feature({"type": "Point", "coordinates": [500, 10]}),
     "lat_out_of_bounds": _feature({"type": "Point", "coordinates": [0, -90.5]}),
+    "lat_over_90": _feature({"type": "Point", "coordinates": [0, 90.0000000001]}),
+    "swapped_pair": _feature({"type": "Point", "coordinates": [30, 120]}),
+    "huge_lon": _feature({"type": "Point", "coordinates": [1e12, 0]}),
+    "overflow_lon": _feature({"type": "Point", "coordinates": [1e305, 0]}),
     "nan": _feature({"type": "Point", "coordinates": [float("nan"), 0]}),
     "infinity": _feature({"type": "Point", "coordinates": [0, float("inf")]}),
     "open_ring": _feature({"type": "Polygon", "coordinates": [_SQUARE[:-1]]}),
@@ -100,6 +106,10 @@ _WKT = {
     "multipoint_z_nan": "MULTIPOINT Z (0 0 NaN, 1 1 NaN)",
     "digit_separator": "POINT (1 2 3_0)",
     "trailing_newline": "POINT (1 2)\n",
+    "lon_beyond_180": "POLYGON((179.5 -17,180.0000000000001 -17,180.0000000000001 -16,179.5 -17))",
+    "lat_over_90": "POINT (0 90.0000000001)",
+    "huge_lon": "POINT (1e12 0)",
+    "overflow_lon": "POINT (1e305 0)",
 }
 
 

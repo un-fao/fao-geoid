@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import uuid
 from collections.abc import Iterator
 from datetime import datetime
@@ -21,8 +22,22 @@ from geoid.schemas.ogc import FeatureModel
 # rejected at the schema boundary (422).
 SupportedGeometry = Point | MultiPoint | Polygon | MultiPolygon
 
-_LON_MIN, _LON_MAX = -180.0, 180.0
+# Coordinate rule (ADR-012). The authority is the database CHECK
+# ck_place_geom_lat_in_crs_area, which bounds latitude by the CRS area of use read
+# from the EPSG/PROJ database (postgis_srs). These two constants mirror EPSG:4326's
+# [-90, 90] as a fast-fail pre-check, the same layering as the type, empty and
+# lattice-degeneracy checks. Longitude is cyclic (OGC API Features §7.13.2), so it
+# has no range check: a vertex at 180.0000000000001 or -180.000005437 is accepted.
 _LAT_MIN, _LAT_MAX = -90.0, 90.0
+
+# The identity recipe stores lattice indices round(c * 1e7) as int64. This is a
+# representability limit of the frozen recipe (ADR-004/007/011), not a geographic
+# rule; past it the recipe raises struct.error and the SQL twin raises 22003.
+_LATTICE_LIMIT = 2.0**63
+LATTICE_OVERFLOW_MESSAGE = (
+    "coordinate too large for the identity lattice: |coordinate| x 1e7 must fit a signed "
+    "64-bit integer (about 9.2e11 degrees)"
+)
 
 
 def iter_positions(coordinates: Any) -> Iterator[tuple[float, float]]:
@@ -49,6 +64,22 @@ def _has_z(coordinates: Any) -> bool:
             return len(coordinates) > 2
         return any(_has_z(item) for item in coordinates)
     return False
+
+
+def _check_position(lon: float, lat: float) -> None:
+    """Reject a position the registry cannot accept (ADR-012); longitude is unbounded."""
+    if not (math.isfinite(lon) and math.isfinite(lat)):
+        raise ValueError(f"coordinates must be finite numbers, got lon={lon}, lat={lat}")
+    if not (_LAT_MIN <= lat <= _LAT_MAX):
+        raise ValueError(
+            f"latitude out of range: lat={lat}, expected [{_LAT_MIN}, {_LAT_MAX}] "
+            "(EPSG:4326 area of use); GeoJSON is lon,lat — check for a swapped pair"
+        )
+    # Latitude is already within ±90, so only longitude can overflow. Compare the scaled
+    # float, never round() it: 1e305 * 1e7 is inf, and round(inf) raises OverflowError,
+    # which pydantic does not turn into a 422.
+    if not abs(lon * 1e7) < _LATTICE_LIMIT:
+        raise ValueError(f"{LATTICE_OVERFLOW_MESSAGE}: lon={lon}")
 
 
 # Swagger "Try it out" bodies. Coordinates are obviously-dummy sequential-digit runs
@@ -112,7 +143,7 @@ class PlaceCreate(Feature[SupportedGeometry, dict[str, Any] | None]):
         return data
 
     @model_validator(mode="after")
-    def _validate_lonlat_bounds(self) -> PlaceCreate:
+    def _validate_geometry(self) -> PlaceCreate:
         if self.geometry is None:
             raise ValueError("geometry is required")
         positions = list(iter_positions(self.geometry.coordinates))
@@ -124,12 +155,7 @@ class PlaceCreate(Feature[SupportedGeometry, dict[str, Any] | None]):
         if _has_z(self.geometry.coordinates):
             raise ValueError(TWO_D_ONLY_MESSAGE)
         for lon, lat in positions:
-            if not (_LON_MIN <= lon <= _LON_MAX) or not (_LAT_MIN <= lat <= _LAT_MAX):
-                raise ValueError(
-                    f"coordinate out of bounds: lon={lon}, lat={lat} "
-                    f"(expected lon∈[{_LON_MIN},{_LON_MAX}], lat∈[{_LAT_MIN},{_LAT_MAX}]); "
-                    "GeoJSON is lon,lat — check for a swapped pair"
-                )
+            _check_position(lon, lat)
         # The geometry must have a v2 identity (recipe v2, ADR-007): a ring that
         # collapses below 3 distinct 1e-7-lattice vertices (or to zero lattice
         # area), or a MultiPolygon member without rings, raises ValueError here →

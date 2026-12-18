@@ -53,12 +53,16 @@ async def geometry_invalid_reason(session: AsyncSession, geojson: str) -> str:
     """Human-readable reason a geometry failed the DB CHECK — ERROR PATH ONLY.
 
     Called only after an insert raised a 23514 check violation, so the geometry
-    already parsed; this recovers ST_IsValidReason (and flags an unsupported type —
-    a line or GeometryCollection) for the 422 body. Keeping it off the happy path
-    is the write-path optimization.
+    already parsed; this recovers which rule it broke for the 422 body. Keeping it
+    off the happy path is the write-path optimization. Order matters: the identity
+    recipe raises 23514 for empty and unsupported geometries before any place CHECK
+    runs, so those are named first; then the latitude CHECK, whose geometry
+    ST_IsValidReason would call "Valid Geometry" (ADR-012); then validity.
     """
     stmt = text(
-        f"SELECT GeometryType(g) AS t, ST_IsValidReason(g) AS reason "
+        "SELECT GeometryType(g) AS t, ST_IsEmpty(g) AS empty, ST_SRID(g) AS srid, "
+        "ST_YMin(g) AS ymin, ST_YMax(g) AS ymax, "
+        "geoid_lat_within_area_of_use(g) AS lat_ok, ST_IsValidReason(g) AS reason "
         f"FROM (SELECT {_GEOM_EXPR} AS g) s"
     )
     row = (await session.execute(stmt, {"geojson": geojson})).mappings().first()
@@ -66,6 +70,14 @@ async def geometry_invalid_reason(session: AsyncSession, geojson: str) -> str:
         return "invalid geometry"
     if row["t"] not in _SUPPORTED_GEOM_TYPES:
         return f"unsupported geometry type: {row['t']}"
+    if row["empty"]:
+        return "geometry is empty: it carries no coordinates"
+    if not row["lat_ok"]:
+        return (
+            f"latitude out of range for the EPSG:{row['srid']} area of use: "
+            f"lat spans [{row['ymin']}, {row['ymax']}]; GeoJSON is lon,lat — "
+            "check for a swapped pair"
+        )
     return row["reason"] or "invalid geometry"
 
 

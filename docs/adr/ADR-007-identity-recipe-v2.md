@@ -2,6 +2,9 @@
 
 - **Status:** Accepted — 2026-07-02 (senior-review finding H5; sanctioned identity-version event)
 - **Amended:** §7 — the cell size is a recipe constant only; the unused grid setting was removed
+- **Amended:** §1's `|lon|·1e7 ≤ 1,800,000,000` assumed |lon| ≤ 180, which
+  [ADR-012](ADR-012-latitude-only-coordinate-bounds.md) drops. The recipe is unchanged; the
+  int64 lattice limit (|coord|·1e7 < 2^63) is now enforced before the recipe runs
 - **Supersedes:** [ADR-004](ADR-004-deterministic-geoid.md) (deterministic geoid; *recipe frozen
   for all time*) **in part** — the UUIDv8 derivation and the freeze *discipline* stand; the frozen
   v1 *recipe body* is replaced, executed as the identity-version event ADR-004 itself defined

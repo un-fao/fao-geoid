@@ -10,6 +10,7 @@ Constraint→HTTP mapping (DB is the source of truth; switch on constraint_name)
                                               the IntegrityError branch is only a
                                               backstop
     invalid / unsupported-type / empty geom -> 422 with ST_IsValidReason
+    latitude outside the CRS area of use    -> 422 naming the latitude span (ADR-012)
     immutability (restrict_violation)       -> 409
     NUL byte in an input string (22021)     -> 422 "invalid characters in input (NUL)"
     connection slots exhausted (53300)      -> 503 + Retry-After

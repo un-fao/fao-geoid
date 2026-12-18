@@ -6,7 +6,7 @@
 - ``ck_collection_grant_email_normalized``: a write bypassing ``grant_repo._norm``
   cannot create case/whitespace-duplicate grants (M4).
 - EVERY geoid_* SQL function (the 0007 four, minus the v1 hash 0008 dropped, plus
-  the five v2 recipe functions) is PARALLEL SAFE with a pinned search_path — the
+  the five v2 recipe functions and 0014's latitude-bounds CHECK function) is PARALLEL SAFE with a pinned search_path — the
   set is asserted explicitly so a new function can't ship without the attributes;
   the golden-vector + deterministic-geoid suites pin the output bytes (M6/L13).
 - The dead 0002 paging index is gone (M17).
@@ -25,9 +25,10 @@ from geoid.repositories._pg_errors import pg_fields
 
 pytestmark = pytest.mark.integration
 
-# The complete expected inventory of identity/dedup SQL functions after 0008:
-# the 0004/0007 stamping pair + the flipped wrapper + the five v2 recipe
-# functions. The v1 geoid_geom_hash(geometry, float8) is dropped by 0008.
+# The complete expected inventory of geoid_* SQL functions after 0014: the
+# 0004/0007 stamping pair + the flipped wrapper + the five v2 recipe functions,
+# plus 0014's latitude CHECK function (ADR-012). The v1 geoid_geom_hash(geometry,
+# float8) is dropped by 0008.
 _IDENTITY_FUNCTIONS = {
     "geoid_geom_hash_default",
     "geoid_from_geom_hash",
@@ -37,6 +38,7 @@ _IDENTITY_FUNCTIONS = {
     "geoid_canon_polygon_body_v2",
     "geoid_canonical_bytes_v2",
     "geoid_geom_hash_v2",
+    "geoid_lat_within_area_of_use",
 }
 
 

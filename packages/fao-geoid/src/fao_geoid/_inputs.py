@@ -1,7 +1,7 @@
 """Turn user inputs into validated GeoJSON geometries, in one pure-Python pass.
 
 The checks mirror what the GeoID server accepts for a feature's geometry and id
-(structure, bounds, 2D-only, lattice degeneracy), so a row that passes here is
+(structure, latitude range, 2D-only, lattice limits), so a row that passes here is
 not rejected by the server's schema. Topology (``check_valid``) needs shapely.
 """
 
@@ -85,10 +85,22 @@ def _position(value: object) -> list[float]:
         lon, lat = float(value[0]), float(value[1])
     except (TypeError, ValueError, OverflowError) as exc:
         raise InvalidGeometryError(f"coordinates must be numbers, got {value!r}") from exc
-    if not (-180.0 <= lon <= 180.0 and -90.0 <= lat <= 90.0):  # also rejects NaN
+    if not (math.isfinite(lon) and math.isfinite(lat)):
+        raise InvalidGeometryError(f"coordinates must be finite numbers, got lon={lon}, lat={lat}")
+    # The server bounds latitude by the CRS area of use (PostGIS postgis_srs) and
+    # mirrors EPSG:4326's [-90, 90] in its schema; with no PostGIS here, the same
+    # value is written out. Longitude is cyclic and has no range check (ADR-012).
+    if not -90.0 <= lat <= 90.0:
         raise InvalidGeometryError(
-            f"coordinate out of bounds: lon={lon}, lat={lat} "
-            "(expected lon∈[-180,180], lat∈[-90,90]); GeoJSON is lon,lat"
+            f"latitude out of range: lat={lat}, expected [-90.0, 90.0] "
+            "(EPSG:4326 area of use); GeoJSON is lon,lat — check for a swapped pair"
+        )
+    # The identity lattice stores round(lon * 1e7) as int64; compare the scaled float
+    # (never round() it, which raises OverflowError on inf).
+    if not abs(lon * 1e7) < 2.0**63:
+        raise InvalidGeometryError(
+            "coordinate too large for the identity lattice: |coordinate| x 1e7 must fit a "
+            f"signed 64-bit integer (about 9.2e11 degrees): lon={lon}"
         )
     return [lon, lat]
 
@@ -121,7 +133,7 @@ _PARSERS = {
 
 
 def normalize_geometry(geometry: Mapping[str, Any]) -> dict[str, Any]:
-    """Validate structure, 2D-ness and bounds; return ``{type, coordinates}`` as floats."""
+    """Validate structure, 2D-ness and coordinates; return ``{type, coordinates}`` as floats."""
     kind = geometry.get("type")
     coordinates = geometry.get("coordinates")
     if kind == "Point":

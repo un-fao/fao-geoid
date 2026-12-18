@@ -130,6 +130,9 @@ curl -s http://localhost:8000/bulk_resolve -H 'Content-Type: application/json' -
 
 - Geometry types `Point`, `MultiPoint`, `Polygon`, `MultiPolygon`; lines and collections are rejected.
 - WGS 84 longitude/latitude, 2D only. Any Z ordinate is rejected.
+- Latitude must lie within [-90, 90], the EPSG:4326 area of use. Longitude has no range check,
+  so a vertex that overshoots ±180 is stored as submitted
+  ([ADR-012](docs/adr/ADR-012-latitude-only-coordinate-bounds.md)).
 - `geometry` as a GeoJSON object or as a WKT string holding one complete ASCII geometry, with
   only spaces, tabs or line breaks after it. Coordinates are decimal numbers.
 - The Feature `id`, if present, is stored as `external_id` and echoed back.
@@ -154,7 +157,8 @@ the result is serialised and hashed with SHA-256; the first 128 bits are stamped
 
 Design records: [ADR-004](docs/adr/ADR-004-deterministic-geoid.md),
 [ADR-007](docs/adr/ADR-007-identity-recipe-v2.md), [ADR-009](docs/adr/ADR-009-idempotent-mint-and-narrowed-public-surface.md),
-[ADR-010](docs/adr/ADR-010-bulk-resolve.md), [ADR-011](docs/adr/ADR-011-python-client.md).
+[ADR-010](docs/adr/ADR-010-bulk-resolve.md), [ADR-011](docs/adr/ADR-011-python-client.md),
+[ADR-012](docs/adr/ADR-012-latitude-only-coordinate-bounds.md).
 
 ## Python package
 

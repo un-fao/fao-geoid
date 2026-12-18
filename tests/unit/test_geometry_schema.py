@@ -139,15 +139,74 @@ def test_rejects_empty_multipoint():
         )
 
 
-def test_rejects_point_out_of_bounds():
-    with pytest.raises(ValidationError):
-        PlaceCreate.model_validate(
-            {
-                "type": "Feature",
-                "geometry": {"type": "Point", "coordinates": [200, 0]},
-                "properties": {},
-            }
-        )
+def _point(lon: float, lat: float) -> dict:
+    return {"type": "Feature", "geometry": {"type": "Point", "coordinates": [lon, lat]}}
+
+
+def _square(lon: float, lat: float, size: float = 1.0) -> dict:
+    ring = [[lon, lat], [lon + size, lat], [lon + size, lat + size], [lon, lat + size], [lon, lat]]
+    return {"type": "Feature", "geometry": {"type": "Polygon", "coordinates": [ring]}}
+
+
+# --- Coordinate rule (ADR-012): latitude in [-90, 90], longitude unbounded ----
+
+
+def test_accepts_longitude_beyond_180_because_longitude_is_cyclic():
+    PlaceCreate.model_validate(_point(200, 0))
+    PlaceCreate.model_validate(_point(500, 10))
+
+
+@pytest.mark.parametrize(
+    "ring",
+    [
+        # Fiji-like: float noise just east of the antimeridian (GAUL 3995).
+        [
+            [179.5, -17],
+            [180.0000000000001, -17],
+            [180.0000000000001, -16],
+            [179.5, -16],
+            [179.5, -17],
+        ],
+        # Antarctica-like: a vertex ~0.6 m west of -180 (GAUL 4108).
+        [[-180.000005437, -85], [-179, -85], [-179, -80], [-180, -80], [-180.000005437, -85]],
+    ],
+    ids=["fiji_like", "antarctica_like"],
+)
+def test_accepts_gaul_antimeridian_overshoot_polygons(ring):
+    PlaceCreate.model_validate(
+        {"type": "Feature", "geometry": {"type": "Polygon", "coordinates": [ring]}}
+    )
+
+
+def test_accepts_the_inclusive_latitude_extremes():
+    PlaceCreate.model_validate(_point(180, -90))
+    PlaceCreate.model_validate(_point(-180, 90))
+
+
+@pytest.mark.parametrize("lat", [90.0000000001, -90.0000000001, 120.0])
+def test_rejects_latitude_outside_the_epsg4326_area_of_use(lat):
+    with pytest.raises(ValidationError, match="latitude out of range.*swapped pair"):
+        PlaceCreate.model_validate(_point(30, lat))
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+@pytest.mark.parametrize("axis", ["lon", "lat"])
+def test_rejects_non_finite_coordinates(value, axis):
+    lon, lat = (value, 0.0) if axis == "lon" else (0.0, value)
+    with pytest.raises(ValidationError, match="finite numbers"):
+        PlaceCreate.model_validate(_point(lon, lat))
+
+
+@pytest.mark.parametrize("lon", [1e12, -1e12, 1e305])
+def test_rejects_longitude_past_the_identity_lattice_limit_with_a_422_message(lon):
+    # Past |lon| ~ 9.2e11 the int64 lattice index overflows; 1e305 * 1e7 is inf. Both
+    # must be a ValidationError (a 422), never struct.error or OverflowError (a 500).
+    with pytest.raises(ValidationError, match="identity lattice"):
+        PlaceCreate.model_validate(_point(lon, 0))
+
+
+def test_accepts_longitude_just_inside_the_identity_lattice_limit():
+    PlaceCreate.model_validate(_point(9.2e11, 0))
 
 
 def test_rejects_multipoint_out_of_bounds():
@@ -172,18 +231,8 @@ def test_rejects_unclosed_ring():
         )
 
 
-def test_rejects_out_of_bounds_longitude():
-    with pytest.raises(ValidationError):
-        PlaceCreate.model_validate(
-            {
-                "type": "Feature",
-                "geometry": {
-                    "type": "Polygon",
-                    "coordinates": [[[200, 0], [201, 0], [201, 1], [200, 1], [200, 0]]],
-                },
-                "properties": {},
-            }
-        )
+def test_accepts_polygon_with_longitude_beyond_180():
+    PlaceCreate.model_validate(_square(200, 0))
 
 
 def test_rejects_out_of_bounds_latitude_likely_swapped_lonlat():
@@ -244,8 +293,8 @@ def test_rejects_ewkt_string():
         )
 
 
-def test_rejects_out_of_bounds_wkt_via_lonlat_after_validator():
-    # The mode="after" bounds check still runs on a WKT-sourced geometry.
+def test_rejects_out_of_range_wkt_latitude_via_the_after_validator():
+    # The mode="after" latitude check still runs on a WKT-sourced geometry.
     with pytest.raises(ValidationError):
         PlaceCreate.model_validate(_wkt_feature("POLYGON((0 200,1 200,1 201,0 201,0 200))"))
 
