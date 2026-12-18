@@ -54,8 +54,12 @@ def test_mint_of_wkt_matches_geojson():
         ({"type": "LineString", "coordinates": [[0, 0], [1, 1]]}, "unsupported geometry type"),
         ({"type": "MultiPoint", "coordinates": []}, "geometry is empty"),
         ({"type": "Point", "coordinates": [0, 0, 5]}, "2D-only"),
-        ({"type": "Point", "coordinates": [float("nan"), 0]}, "out of bounds"),
-        ({"type": "Point", "coordinates": [181, 0]}, "out of bounds"),
+        ({"type": "Point", "coordinates": [float("nan"), 0]}, "finite numbers"),
+        ({"type": "Point", "coordinates": [0, float("inf")]}, "finite numbers"),
+        ({"type": "Point", "coordinates": [0, 90.0000000001]}, "latitude out of range"),
+        ({"type": "Point", "coordinates": [30, 120]}, "swapped pair"),
+        ({"type": "Point", "coordinates": [1e12, 0]}, "identity lattice"),
+        ({"type": "Point", "coordinates": [1e305, 0]}, "identity lattice"),
         ({"type": "Point", "coordinates": ["x", 0]}, "must be numbers"),
         ({"type": "Polygon", "coordinates": [[[0, 0], [1, 0], [1, 1], [0, 1]]]}, "closed"),
         ({"type": "Polygon", "coordinates": [[[0, 0], [1, 0], [0, 0]]]}, "at least 4"),
@@ -75,9 +79,18 @@ def test_mint_rejects_invalid_input(value, message):
     assert info.value.index is None
 
 
+def test_mint_accepts_longitude_beyond_180_because_longitude_is_cyclic():
+    # ADR-012: only latitude is range-checked. A wrapped longitude mints its own geoid
+    # (GeoID identifies the submitted geometry, not the location).
+    assert mint({"type": "Point", "coordinates": [181, 0]}) != mint(
+        {"type": "Point", "coordinates": [-179, 0]}
+    )
+    mint({"type": "Point", "coordinates": [180.0000000000001, -90]})
+
+
 def test_invalid_geometry_error_is_a_value_error():
     with pytest.raises(ValueError):
-        mint({"type": "Point", "coordinates": [500, 0]})
+        mint({"type": "Point", "coordinates": [0, 95]})
 
 
 @pytest.mark.parametrize(
@@ -169,7 +182,7 @@ def test_mint_many_of_nothing_is_empty():
 
 def test_mint_many_raise_reports_the_input_index():
     bad = {"type": "Point", "coordinates": [0, 95]}
-    with pytest.raises(InvalidGeometryError, match="input 1: coordinate out of bounds") as info:
+    with pytest.raises(InvalidGeometryError, match="input 1: latitude out of range") as info:
         mint_many([UNIT_SQUARE, bad])
     assert info.value.index == 1
 

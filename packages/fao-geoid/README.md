@@ -31,7 +31,7 @@ mint(square)
 types are Point, MultiPoint, Polygon and MultiPolygon, in EPSG:4326 lon/lat, 2D only.
 
 Nothing is sent anywhere and nothing is registered. A geometry or Feature `id` the server would
-reject on structure (bad nesting, an unclosed ring, Z coordinates, out-of-range coordinates, a
+reject on structure (bad nesting, an unclosed ring, Z coordinates, a latitude outside [-90, 90], a
 ring that collapses on the lattice, an `id` that is not a string or integer) raises
 `InvalidGeometryError`, which is also a `ValueError`. Other Feature members, such as
 `properties` and `bbox`, are ignored and never sent.

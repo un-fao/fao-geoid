@@ -25,6 +25,12 @@ SQLSTATE_CHARACTER_NOT_IN_REPERTOIRE = "22021"  # NUL byte in an input string (p
 # is the DB backstop for writes that bypass the schema.
 SQLSTATE_DEGENERATE_GEOMETRY = "GD001"
 
+# numeric_value_out_of_range: geoid_quantize_v2's float8 -> bigint cast overflows
+# for a coordinate whose 1e-7 lattice index does not fit int64 (|c| >= ~9.2e11).
+# Class 22, so a generic DBAPIError like GD001; the schema pre-rejects these with
+# the same message, and this is the backstop for writes that bypass it.
+SQLSTATE_NUMERIC_OUT_OF_RANGE = "22003"
+
 # ST_GeomFromGeoJSON parse failures for malformed GeoJSON text: PostGIS lwgeom
 # errors surface as XX000 (internal_error), bad parameters as 22023
 # (invalid_parameter_value). The write path maps ONLY these DBAPIError states to

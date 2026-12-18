@@ -31,10 +31,12 @@ from geoid.repositories._pg_errors import (
     GEOJSON_PARSE_SQLSTATES,
     SQLSTATE_CHECK_VIOLATION,
     SQLSTATE_DEGENERATE_GEOMETRY,
+    SQLSTATE_NUMERIC_OUT_OF_RANGE,
     pg_fields,
     sqlstate_of,
 )
 from geoid.schemas.place import (
+    LATTICE_OVERFLOW_MESSAGE,
     BulkAccepted,
     BulkRejected,
     BulkReport,
@@ -55,9 +57,19 @@ logger = logging.getLogger(__name__)
 
 # Geometry validity (ST_IsValid), supported-type (Point/MultiPoint/Polygon/
 # MultiPolygon — lines and GeometryCollection rejected), and non-empty are enforced
-# by CHECK constraints on the INSERT (SQLSTATE 23514). The supported-type gate +
-# lon/lat bounds + RFC 7946 structure are ALSO enforced earlier by the PlaceCreate
-# pydantic schema (422 before the DB).
+# by CHECK constraints on the INSERT (SQLSTATE 23514), and so is latitude within the
+# CRS area of use (ck_place_geom_lat_in_crs_area, ADR-012). The supported-type gate,
+# the EPSG:4326 latitude mirror, the identity-lattice limit and RFC 7946 structure
+# are ALSO enforced earlier by the PlaceCreate pydantic schema (422 before the DB).
+
+# DB backstops for valid geometry the identity recipe cannot represent, raised from
+# the arbiter CTE's hash call outside SQLSTATE class 23 (so a generic DBAPIError):
+# GD001 = lattice degeneracy (migration 0008); 22003 = a coordinate whose lattice
+# index overflows bigint in geoid_quantize_v2. The schema pre-rejects both.
+_IDENTITY_BACKSTOP_MESSAGES = {
+    SQLSTATE_DEGENERATE_GEOMETRY: DEGENERATE_MESSAGE,
+    SQLSTATE_NUMERIC_OUT_OF_RANGE: LATTICE_OVERFLOW_MESSAGE,
+}
 
 
 def _build_write_inputs(
@@ -157,11 +169,12 @@ async def create_place(
     except (OperationalError, InterfaceError):
         raise  # genuine infra failure — never mask as a 422
     except DBAPIError as exc:
-        if sqlstate_of(exc) == SQLSTATE_DEGENERATE_GEOMETRY:
+        backstop_message = _IDENTITY_BACKSTOP_MESSAGES.get(sqlstate_of(exc))
+        if backstop_message is not None:
             # DB backstop (the schema pre-check rejects these first): a valid
-            # geometry that degenerates on the identity lattice (GD001, recipe v2).
+            # geometry the identity lattice cannot represent (GD001 / 22003).
             await session.rollback()
-            raise GeometryInvalidError(DEGENERATE_MESSAGE) from exc
+            raise GeometryInvalidError(backstop_message) from exc
         if sqlstate_of(exc) not in GEOJSON_PARSE_SQLSTATES:
             # Programming/schema drift (e.g. a missing SQL function, 42883) is NOT
             # the client's geometry — re-raise for a loud 500, never a silent 422.
@@ -291,13 +304,14 @@ async def _mint_one(
     except (OperationalError, InterfaceError):
         raise  # genuine infra failure — never mask as a rejected row
     except DBAPIError as exc:
-        if sqlstate_of(exc) == SQLSTATE_DEGENERATE_GEOMETRY:
+        backstop_message = _IDENTITY_BACKSTOP_MESSAGES.get(sqlstate_of(exc))
+        if backstop_message is not None:
             # DB backstop, bulk twin: the SAVEPOINT already rolled back, so this
             # is one rejected row, mirroring the single-row 422.
             return BulkRejected(
                 index=index,
                 reason="invalid_geometry",
-                detail=DEGENERATE_MESSAGE,
+                detail=backstop_message,
                 external_id=external_id,
             )
         if sqlstate_of(exc) not in GEOJSON_PARSE_SQLSTATES:

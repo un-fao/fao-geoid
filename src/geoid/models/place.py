@@ -38,6 +38,9 @@ class Place(Base):
         ),
         CheckConstraint("NOT ST_IsEmpty(geom)", name="ck_place_geom_not_empty"),
         CheckConstraint("ST_IsValid(geom)", name="ck_place_geom_is_valid"),
+        # Latitude within the SRID's CRS area of use (postgis_srs); longitude is
+        # cyclic and unchecked (migration 0014, ADR-012).
+        CheckConstraint("geoid_lat_within_area_of_use(geom)", name="ck_place_geom_lat_in_crs_area"),
     )
 
     # id == geoid: a content-addressed UUIDv8 derived DB-side from the geometry by
