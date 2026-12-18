@@ -4,6 +4,31 @@ All notable changes to GeoID are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.13.0] - 2026-12-18
+
+### Changed
+- Longitude is no longer range-checked. Latitude must lie within the CRS area
+  of use, which is [-90, 90] for EPSG:4326, and a vertex that overshoots ±180
+  is stored as submitted. GAUL 2024 units with vertices at
+  `180.0000000000001` (Fiji) or `-180.000005437` (Antarctica) now mint. No
+  existing geoid changes. ADR-012 records the decision and the standards
+  behind it.
+- An out-of-range latitude answers `422` with `latitude out of range …
+  GeoJSON is lon,lat — check for a swapped pair`, replacing the old
+  `coordinate out of bounds` message. A NaN or infinite coordinate, and a
+  longitude too large for the identity lattice (about 9.2e11 degrees), also
+  answer `422`.
+- A collection's reported extent can now reach past ±180, because it is the
+  stored geometry's extent.
+- `fao-geoid` 0.2.0 applies the same rule offline. Version 0.1.0 still rejects
+  longitudes past ±180 before sending them.
+
+### Added
+- Migration `0014_lat_within_crs_area_of_use` adds the
+  `ck_place_geom_lat_in_crs_area` CHECK, which reads the area of use from the
+  EPSG/PROJ data through PostGIS `postgis_srs`. The migration refuses to run
+  where `postgis_srs('EPSG','4326')` does not report [-90, 90].
+
 ## [0.12.3] - 2026-12-02
 
 ### Fixed
