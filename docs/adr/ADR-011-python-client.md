@@ -53,6 +53,10 @@ what the language specifies: one IEEE-754 binary64 multiply, round-half-even, ar
 integers, big-endian `struct` and `hashlib.sha256`. No third-party library touches the identity
 bytes.
 
+One kind of edit is allowed: a speedup that keeps every byte of the output identical. It updates
+the pin in the same change, and it needs the corpus to regenerate without `--force` and the
+differential test to pass.
+
 ### 5. The package API
 
 Offline, `mint(value)` returns a `UUID` and `mint_many(values)` a list of them. Online,
@@ -89,8 +93,14 @@ batch results, and an async client. Each can be added without changing what exis
 
 ## Consequences
 
-- Speedups that keep the bytes identical (array packing, fused loops, linear least rotation) are
-  deferred. Making one means a deliberate digest bump, backed by the differential test passing.
+- Speedups that keep the bytes identical (array packing, fused loops) are deferred. Making one
+  means a deliberate digest bump, backed by the differential test passing.
+- The linear least rotation is done (2026-12-21, migration 0015). A ring whose lowest vertex
+  repeats used to compare every tied start in full, which is quadratic and reachable by an
+  anonymous request. Both implementations now find the start in linear time. No geoid changed: the
+  corpus was extended with a ring that reaches this code before the change and regenerated
+  byte-identical after it, and the migration recomputes every stored hash and rolls back on a
+  difference.
 - Precision loss before minting (float32, rounding, the 9-decimal GeoJSON a resolver returns)
   changes a geoid only when it moves a coordinate across a lattice rounding boundary. The
   registered geoid is the reference; keep the original coordinates.

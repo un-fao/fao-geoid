@@ -230,6 +230,26 @@ VECTOR_CASES: tuple[VectorCase, ...] = (
         note="whole-world polygon: 2x its lattice area exceeds int64 max — pins the "
         "exact (numeric / Python int) shoelace accumulation",
     ),
+    # --- Repeated lowest vertex: the start vertex needs the least rotation --------
+    VectorCase(
+        name="pinched_ring",
+        geojson=_polygon([[0, 0], [1, 0], [1, 1], [3e-8, 3e-8], [0, 1], [0, 0]]),
+        note="valid as submitted, but (3e-8, 3e-8) snaps onto the lowest vertex (0, 0), "
+        "which then occurs twice: the start is the rotation with the smallest vertex "
+        "sequence, not simply the lowest vertex",
+    ),
+    VectorCase(
+        name="pinched_ring_rotated",
+        geojson=_polygon([[3e-8, 3e-8], [0, 1], [0, 0], [1, 0], [1, 1], [3e-8, 3e-8]]),
+        same_as="pinched_ring",
+        note="same ring listed from the other occurrence of the lowest vertex",
+    ),
+    VectorCase(
+        name="pinched_ring_reversed",
+        geojson=_polygon([[0, 0], [0, 1], [3e-8, 3e-8], [1, 1], [1, 0], [0, 0]]),
+        same_as="pinched_ring",
+        note="same ring, clockwise winding",
+    ),
     # --- Point / MultiPoint (ADR-005 types under the v2 recipe) -----------------
     VectorCase(
         name="point_origin",

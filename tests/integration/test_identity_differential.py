@@ -14,6 +14,7 @@ import functools
 import hashlib
 import json
 import random
+import time
 
 import pytest
 from sqlalchemy import text
@@ -44,6 +45,9 @@ _BATCH_SQL = text(
     """
 )
 _SINGLE_SQL = text("SELECT geoid_geom_hash_v2(ST_SetSRID(ST_GeomFromGeoJSON(:g), 4326))")
+
+# The wrapper production inserts call.
+_DEFAULT_SQL = text("SELECT geoid_geom_hash_default(ST_SetSRID(ST_GeomFromGeoJSON(:g), 4326))")
 
 
 def _coordinate(rng: random.Random, limit: float) -> float:
@@ -168,20 +172,68 @@ def test_generator_reaches_the_risky_cases():
     assert any(len(g["coordinates"][0]) > 5_000 for g in hashable if g["type"] == "Polygon")
 
 
-async def test_python_and_sql_agree_byte_for_byte(session):
-    hashable, _ = _corpus()
-    for start in range(0, len(hashable), 250):
-        batch = hashable[start : start + 250]
+async def _assert_python_and_sql_agree(session, geometries: list[dict], seed: int) -> None:
+    for start in range(0, len(geometries), 250):
+        batch = geometries[start : start + 250]
         rows = (await session.execute(_BATCH_SQL, {"geoms": [json.dumps(g) for g in batch]})).all()
         assert len(rows) == len(batch)
         for offset, (geometry, (sql_bytes, sql_hash, sql_uuid)) in enumerate(
             zip(batch, rows, strict=True)
         ):
-            where = f"seed={SEED} index={start + offset}: {json.dumps(geometry)[:300]}"
+            where = f"seed={seed} index={start + offset}: {json.dumps(geometry)[:300]}"
             python_bytes = canonical_bytes(geometry)
             assert bytes(sql_bytes) == python_bytes, where
             assert bytes(sql_hash) == hashlib.sha256(python_bytes).digest(), where
             assert sql_uuid == geoid_v2(geometry) == geoid_from_geom_hash(bytes(sql_hash)), where
+
+
+async def test_python_and_sql_agree_byte_for_byte(session):
+    hashable, _ = _corpus()
+    await _assert_python_and_sql_agree(session, hashable, SEED)
+
+
+PERIODIC_SEED = 20_261_221
+
+
+def _periodic_ring(rng: random.Random) -> list[list[float]]:
+    """A few vertices walked several times, sometimes with one vertex swapped.
+
+    The lowest vertex repeats once per lap, so the start is decided deep into the
+    sequence, or never (every lap starts an equal rotation).
+    """
+    x, y = rng.randint(-170, 170), rng.randint(-80, 80)
+    lap = [[x, y], [x + 1, y], [x + 1, y + 1], [x, y + 1], [x - 1, y + 2]][: rng.randint(3, 5)]
+    ring = [list(p) for p in lap * rng.randint(2, 12)]
+    if rng.random() < 0.6:
+        ring[rng.randrange(len(ring))] = list(rng.choice([*lap, [x + 2, y + 2]]))
+    shift = rng.randrange(len(ring))
+    ring = ring[shift:] + ring[:shift]
+    if rng.random() < 0.5:
+        ring.reverse()
+    return [*ring, list(ring[0])]
+
+
+async def test_python_and_sql_agree_on_periodic_rings(session):
+    rng = random.Random(PERIODIC_SEED)
+    rings = [{"type": "Polygon", "coordinates": [_periodic_ring(rng)]} for _ in range(300)]
+    await _assert_python_and_sql_agree(session, rings, PERIODIC_SEED)
+
+
+async def test_a_long_periodic_ring_hashes_in_linear_time(session):
+    # Every third vertex ties for the start. Comparing all ties is quadratic: at this
+    # size it would hit the 30 s statement timeout.
+    lap = [[0, 0], [1, 0], [0, 1]]
+    ring = [lap[i % 3] for i in range(99_999)]
+    geometry = {"type": "Polygon", "coordinates": [[*ring, ring[0]]]}
+    expected = hashlib.sha256(canonical_bytes(geometry)).digest()
+
+    started = time.perf_counter()
+    digest = await session.scalar(_DEFAULT_SQL, {"g": json.dumps(geometry)})
+    elapsed = time.perf_counter() - started
+
+    assert bytes(digest) == expected
+    print(f"\n99,999-vertex periodic ring: {elapsed:.1f}s in SQL")
+    assert elapsed < 20
 
 
 async def test_sql_rejects_what_python_rejects_as_degenerate(session):

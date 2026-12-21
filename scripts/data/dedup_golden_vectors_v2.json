@@ -765,6 +765,123 @@
       "note": "whole-world polygon: 2x its lattice area exceeds int64 max \u2014 pins the exact (numeric / Python int) shoelace accumulation"
     },
     {
+      "name": "pinched_ring",
+      "geojson": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              0,
+              0
+            ],
+            [
+              1,
+              0
+            ],
+            [
+              1,
+              1
+            ],
+            [
+              3e-08,
+              3e-08
+            ],
+            [
+              0,
+              1
+            ],
+            [
+              0,
+              0
+            ]
+          ]
+        ]
+      },
+      "wkt": null,
+      "expect": "hash",
+      "sha256": "6e7caa6358a4435088e14cd99b1fcc02c2f74f98ce9927be3b358ee1a38ea253",
+      "same_as": null,
+      "note": "valid as submitted, but (3e-8, 3e-8) snaps onto the lowest vertex (0, 0), which then occurs twice: the start is the rotation with the smallest vertex sequence, not simply the lowest vertex"
+    },
+    {
+      "name": "pinched_ring_rotated",
+      "geojson": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              3e-08,
+              3e-08
+            ],
+            [
+              0,
+              1
+            ],
+            [
+              0,
+              0
+            ],
+            [
+              1,
+              0
+            ],
+            [
+              1,
+              1
+            ],
+            [
+              3e-08,
+              3e-08
+            ]
+          ]
+        ]
+      },
+      "wkt": null,
+      "expect": "hash",
+      "sha256": "6e7caa6358a4435088e14cd99b1fcc02c2f74f98ce9927be3b358ee1a38ea253",
+      "same_as": "pinched_ring",
+      "note": "same ring listed from the other occurrence of the lowest vertex"
+    },
+    {
+      "name": "pinched_ring_reversed",
+      "geojson": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              0,
+              0
+            ],
+            [
+              0,
+              1
+            ],
+            [
+              3e-08,
+              3e-08
+            ],
+            [
+              1,
+              1
+            ],
+            [
+              1,
+              0
+            ],
+            [
+              0,
+              0
+            ]
+          ]
+        ]
+      },
+      "wkt": null,
+      "expect": "hash",
+      "sha256": "6e7caa6358a4435088e14cd99b1fcc02c2f74f98ce9927be3b358ee1a38ea253",
+      "same_as": "pinched_ring",
+      "note": "same ring, clockwise winding"
+    },
+    {
       "name": "point_origin",
       "geojson": {
         "type": "Point",
