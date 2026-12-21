@@ -8,11 +8,14 @@ suite separately pins this module byte-identical to the SQL ``geoid_geom_hash_v2
 
 from __future__ import annotations
 
+import random
 import struct
+import time
 import uuid
 
 import pytest
 
+from fao_geoid._identity import _least_rotation
 from geoid.domain import geometry_identity as gi
 
 pytestmark = pytest.mark.unit
@@ -152,6 +155,41 @@ def test_collinear_extra_vertex_is_never_simplified():
     # stays detectable — the recipe removes only coincident runs.
     with_midpoint = _polygon([[0, 0], [0.5, 0], [1, 0], [1, 1], [0, 1], [0, 0]])
     assert gi.canonical_bytes(with_midpoint) != gi.canonical_bytes(_SQUARE)
+
+
+# --- Start vertex when the lowest vertex repeats -------------------------------
+
+
+def _rotations(points: list) -> list[list]:
+    return [points[i:] + points[:i] for i in range(len(points))]
+
+
+def test_least_rotation_matches_brute_force():
+    rng = random.Random(20_261_221)
+    for _ in range(3_000):
+        # A tiny alphabet and repeated blocks make ties the normal case.
+        block = [(rng.randint(0, 1), rng.randint(0, 2)) for _ in range(rng.randint(1, 6))]
+        points = block * rng.randint(1, 5)
+        if rng.random() < 0.5:
+            points[rng.randrange(len(points))] = (rng.randint(0, 1), rng.randint(0, 2))
+        start = _least_rotation(points)
+        assert 0 <= start < len(points)
+        assert points[start:] + points[:start] == min(_rotations(points)), points
+
+
+def test_every_rotation_of_a_pinched_ring_collapses():
+    ring = [[0, 0], [1, 0], [1, 1], [0, 0], [0, 1]]
+    digests = {gi.canonical_bytes(_polygon([*r, r[0]])) for r in _rotations(ring)}
+    assert len(digests) == 1
+
+
+def test_a_long_periodic_ring_hashes_in_linear_time():
+    # Comparing every tied start takes minutes at this size; linear is well under 1 s.
+    lap = [[0, 0], [1, 0], [0, 1]]
+    ring = [lap[i % 3] for i in range(99_999)]
+    started = time.perf_counter()
+    gi.canonical_bytes(_polygon([*ring, ring[0]]))
+    assert time.perf_counter() - started < 5
 
 
 # --- Cyclic duplicate collapse -------------------------------------------------

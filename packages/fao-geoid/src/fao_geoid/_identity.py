@@ -105,6 +105,31 @@ def _quantize_position(position: object) -> tuple[int, int]:
     return (quantize(position[0]), quantize(position[1]))
 
 
+def _least_rotation(points: list[tuple[int, int]]) -> int:
+    """Index where the rotation with the smallest vertex sequence starts.
+
+    Linear time: ``i`` and ``j`` are the two candidate starts and ``k`` the length
+    they agree on. On a difference the larger candidate and the ``k`` starts after
+    it are all beaten, so they are skipped together.
+    """
+    count = len(points)
+    i, j, k = 0, 1, 0
+    while i < count and j < count and k < count:
+        a = points[(i + k) % count]
+        b = points[(j + k) % count]
+        if a == b:
+            k += 1
+            continue
+        if a > b:
+            i += k + 1
+        else:
+            j += k + 1
+        if i == j:
+            j += 1
+        k = 0
+    return min(i, j)
+
+
 def _canon_ring(ring: list) -> list[tuple[int, int]]:
     """Canonicalize one ring to its open lattice-vertex list per the spec."""
     points = [_quantize_position(p) for p in ring]
@@ -143,7 +168,8 @@ def _canon_ring(ring: list) -> list[tuple[int, int]]:
     if len(starts) == 1:
         i = starts[0]
         return kept[i:] + kept[:i]
-    return min(kept[i:] + kept[:i] for i in starts)
+    i = _least_rotation(kept)
+    return kept[i:] + kept[:i]
 
 
 def _ring_bytes(vertices: list[tuple[int, int]]) -> bytes:

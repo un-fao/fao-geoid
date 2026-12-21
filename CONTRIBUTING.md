@@ -115,7 +115,14 @@ httpx and shapely are optional extras, imported only when used.
 
 `packages/fao-geoid/src/fao_geoid/_identity.py` is the identity recipe and is frozen
 ([ADR-011](docs/adr/ADR-011-python-client.md)). A test pins its sha256, ruff skips it, and
-`.gitattributes` keeps its line endings LF. Do not edit it; a change can alter geoids.
+`.gitattributes` keeps its line endings LF. A change here can alter geoids, so the only edit
+accepted is a speedup whose output is byte-identical. Such a change:
+
+- adds golden vectors for the code it replaces first, if none reach it, generated with the old code;
+- passes `uv run python scripts/dedup_vectors.py --generate` without `--force`, with no existing
+  entry changed;
+- passes the differential test (`tests/integration/test_identity_differential.py`);
+- updates the pin in `packages/fao-geoid/tests/test_freeze.py` in the same commit.
 
 Before the first release, a repository administrator sets up publishing once:
 
