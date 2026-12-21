@@ -480,7 +480,7 @@ wheels = [
 
 [[package]]
 name = "fao-geoid"
-version = "0.2.0"
+version = "0.3.0"
 source = { editable = "packages/fao-geoid" }
 
 [package.optional-dependencies]
@@ -529,7 +529,7 @@ wheels = [
 
 [[package]]
 name = "geoid"
-version = "0.13.1"
+version = "0.14.0"
 source = { editable = "." }
 dependencies = [
     { name = "alembic" },

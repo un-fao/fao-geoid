@@ -4,6 +4,26 @@ All notable changes to GeoID are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.14.0] - 2026-12-21
+
+### Added
+- `LineString` and `MultiLineString` geometries mint, dedup, resolve and
+  bulk-load like the other types. ADR-013 records the identity rule: two lines
+  are the same when their snapped vertices match, ignoring direction, and
+  ignoring the start vertex on closed lines. A closed line and the polygon it
+  encloses have different geoids. Lines may cross themselves.
+- Migration `0016_support_line_geometries` adds lines to the SQL recipe and to
+  the `ck_place_geom_is_supported` CHECK. No existing geoid changes. Its
+  downgrade aborts once a line is stored.
+- `fao-geoid` 0.3.0 mints lines offline. Version 0.2.0 rejects GeoJSON lines
+  before sending them, but its WKT lines register.
+
+### Notes
+- GeoID keeps the vertex order it receives first. Registering the reverse of a
+  stored line answers `201` with the existing geoid, and resolving it returns
+  the first submitter's direction. Keep flow, travel or survey direction in
+  your own data.
+
 ## [0.13.1] - 2026-12-21
 
 ### Fixed
