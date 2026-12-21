@@ -1052,6 +1052,665 @@
       "note": "two members on the SAME lattice point \u2014 kept as two (no silent merge), so this digest differs from multipoint_single"
     },
     {
+      "name": "line_canonical",
+      "geojson": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            0,
+            0
+          ],
+          [
+            1,
+            0
+          ],
+          [
+            1,
+            1
+          ]
+        ]
+      },
+      "wkt": "LINESTRING(0 0,1 0,1 1)",
+      "expect": "hash",
+      "sha256": "be22a64eaa7cce6561fe5eb502b1172721115d36a8c7a24bad24e2ae5b3be8b5",
+      "same_as": null,
+      "note": "open line, listed from its smaller endpoint"
+    },
+    {
+      "name": "line_reversed",
+      "geojson": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            1,
+            1
+          ],
+          [
+            1,
+            0
+          ],
+          [
+            0,
+            0
+          ]
+        ]
+      },
+      "wkt": null,
+      "expect": "hash",
+      "sha256": "be22a64eaa7cce6561fe5eb502b1172721115d36a8c7a24bad24e2ae5b3be8b5",
+      "same_as": "line_canonical",
+      "note": "direction is not part of identity"
+    },
+    {
+      "name": "line_subgrid_jitter",
+      "geojson": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            1e-08,
+            0
+          ],
+          [
+            1,
+            0
+          ],
+          [
+            1,
+            1
+          ]
+        ]
+      },
+      "wkt": null,
+      "expect": "hash",
+      "sha256": "be22a64eaa7cce6561fe5eb502b1172721115d36a8c7a24bad24e2ae5b3be8b5",
+      "same_as": "line_canonical",
+      "note": "1e-8 jitter, below the lattice"
+    },
+    {
+      "name": "line_repeated_point",
+      "geojson": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            0,
+            0
+          ],
+          [
+            1,
+            0
+          ],
+          [
+            1,
+            0
+          ],
+          [
+            1,
+            1
+          ]
+        ]
+      },
+      "wkt": null,
+      "expect": "hash",
+      "sha256": "be22a64eaa7cce6561fe5eb502b1172721115d36a8c7a24bad24e2ae5b3be8b5",
+      "same_as": "line_canonical",
+      "note": "consecutive equal lattice points collapse"
+    },
+    {
+      "name": "line_collinear_extra_vertex",
+      "geojson": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            0,
+            0
+          ],
+          [
+            0.5,
+            0
+          ],
+          [
+            1,
+            0
+          ],
+          [
+            1,
+            1
+          ]
+        ]
+      },
+      "wkt": null,
+      "expect": "hash",
+      "sha256": "ef054bad91d8cc35d4a36d61be28c15b51ad4f279c9c2ea9ada8d1f3c695e578",
+      "same_as": null,
+      "note": "covers the same points as line_canonical (OGC Equals), own digest: vertices are never simplified away, as for polygons"
+    },
+    {
+      "name": "line_single_pass",
+      "geojson": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            0,
+            0
+          ],
+          [
+            1,
+            0
+          ]
+        ]
+      },
+      "wkt": null,
+      "expect": "hash",
+      "sha256": "6a341984b74f4c58fe60584c0ff58d66f730e37c9f41fa68db2aee847b04247a",
+      "same_as": null,
+      "note": "one segment, the counterpart of line_retraced and multiline_duplicate_member"
+    },
+    {
+      "name": "line_retraced",
+      "geojson": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            0,
+            0
+          ],
+          [
+            1,
+            0
+          ],
+          [
+            0,
+            0
+          ]
+        ]
+      },
+      "wkt": null,
+      "expect": "hash",
+      "sha256": "0b76174d53efb182eae7c959855ad1de73e337882901870581e5091691279fb2",
+      "same_as": null,
+      "note": "A B A covers the same points as A B (OGC Equals), own digest"
+    },
+    {
+      "name": "line_figure_eight",
+      "geojson": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            1,
+            1
+          ],
+          [
+            0,
+            0
+          ],
+          [
+            0,
+            2
+          ],
+          [
+            1,
+            1
+          ],
+          [
+            2,
+            0
+          ],
+          [
+            2,
+            2
+          ],
+          [
+            1,
+            1
+          ]
+        ]
+      },
+      "wkt": null,
+      "expect": "hash",
+      "sha256": "c1b7c5a3dc7870feeba259b9b04aaba55ac9603b25ef5a85d94557446d7037bc",
+      "same_as": null,
+      "note": "closed line that touches itself"
+    },
+    {
+      "name": "line_figure_eight_loop_flipped",
+      "geojson": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            1,
+            1
+          ],
+          [
+            0,
+            0
+          ],
+          [
+            0,
+            2
+          ],
+          [
+            1,
+            1
+          ],
+          [
+            2,
+            2
+          ],
+          [
+            2,
+            0
+          ],
+          [
+            1,
+            1
+          ]
+        ]
+      },
+      "wkt": null,
+      "expect": "hash",
+      "sha256": "a556f9d8606d32781e80606ac4dc81fbc2081778e2af878152aec420bba7f221",
+      "same_as": null,
+      "note": "same points as line_figure_eight with one loop walked the other way (OGC Equals), own digest: only whole-line reversal is ignored"
+    },
+    {
+      "name": "line_self_crossing",
+      "geojson": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            0,
+            0
+          ],
+          [
+            2,
+            2
+          ],
+          [
+            2,
+            0
+          ],
+          [
+            0,
+            2
+          ]
+        ]
+      },
+      "wkt": null,
+      "expect": "hash",
+      "sha256": "45bbd2ef087afd7487a0bb9c8a63d1c972809d0a05b6b5312e7a3be2deb4d25b",
+      "same_as": null,
+      "note": "a self-crossing line is valid (not simple) and gets a geoid"
+    },
+    {
+      "name": "line_closed_square",
+      "geojson": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            0,
+            0
+          ],
+          [
+            1,
+            0
+          ],
+          [
+            1,
+            1
+          ],
+          [
+            0,
+            1
+          ],
+          [
+            0,
+            0
+          ]
+        ]
+      },
+      "wkt": null,
+      "expect": "hash",
+      "sha256": "b3f38b26be20515cb4bfdcd01d957ed75b4b07f9800b3ad6bc04abf4ba564bc5",
+      "same_as": null,
+      "note": "closed line around the unit square: never the digest of baseline_unit_square"
+    },
+    {
+      "name": "line_closed_rotated",
+      "geojson": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            1,
+            1
+          ],
+          [
+            0,
+            1
+          ],
+          [
+            0,
+            0
+          ],
+          [
+            1,
+            0
+          ],
+          [
+            1,
+            1
+          ]
+        ]
+      },
+      "wkt": null,
+      "expect": "hash",
+      "sha256": "b3f38b26be20515cb4bfdcd01d957ed75b4b07f9800b3ad6bc04abf4ba564bc5",
+      "same_as": "line_closed_square",
+      "note": "the start vertex of a closed line is not part of identity"
+    },
+    {
+      "name": "line_closed_reversed",
+      "geojson": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            0,
+            0
+          ],
+          [
+            0,
+            1
+          ],
+          [
+            1,
+            1
+          ],
+          [
+            1,
+            0
+          ],
+          [
+            0,
+            0
+          ]
+        ]
+      },
+      "wkt": null,
+      "expect": "hash",
+      "sha256": "b3f38b26be20515cb4bfdcd01d957ed75b4b07f9800b3ad6bc04abf4ba564bc5",
+      "same_as": "line_closed_square",
+      "note": "closed line walked the other way"
+    },
+    {
+      "name": "line_closed_after_snapping",
+      "geojson": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            0,
+            0
+          ],
+          [
+            1,
+            0
+          ],
+          [
+            1,
+            1
+          ],
+          [
+            0,
+            1
+          ],
+          [
+            1e-08,
+            0
+          ]
+        ]
+      },
+      "wkt": null,
+      "expect": "hash",
+      "sha256": "b3f38b26be20515cb4bfdcd01d957ed75b4b07f9800b3ad6bc04abf4ba564bc5",
+      "same_as": "line_closed_square",
+      "note": "open as submitted, closed on the lattice: closure is decided after quantization"
+    },
+    {
+      "name": "line_closed_repeated_lowest",
+      "geojson": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            0,
+            0
+          ],
+          [
+            1,
+            0
+          ],
+          [
+            1,
+            1
+          ],
+          [
+            0,
+            0
+          ],
+          [
+            0,
+            1
+          ],
+          [
+            0,
+            2
+          ],
+          [
+            0,
+            0
+          ]
+        ]
+      },
+      "wkt": null,
+      "expect": "hash",
+      "sha256": "0522b7517a3f3c25c4111b7ce20bcb48ff7621e57accc12beb4770d7b7555ae9",
+      "same_as": null,
+      "note": "closed line that revisits its lowest vertex: the start needs the least rotation (GEOS normalize takes the first occurrence and splits this shape)"
+    },
+    {
+      "name": "line_closed_repeated_lowest_rotated",
+      "geojson": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            0,
+            0
+          ],
+          [
+            0,
+            1
+          ],
+          [
+            0,
+            2
+          ],
+          [
+            0,
+            0
+          ],
+          [
+            1,
+            0
+          ],
+          [
+            1,
+            1
+          ],
+          [
+            0,
+            0
+          ]
+        ]
+      },
+      "wkt": null,
+      "expect": "hash",
+      "sha256": "0522b7517a3f3c25c4111b7ce20bcb48ff7621e57accc12beb4770d7b7555ae9",
+      "same_as": "line_closed_repeated_lowest",
+      "note": "same closed line listed from the other visit to its lowest vertex"
+    },
+    {
+      "name": "multiline_canonical",
+      "geojson": {
+        "type": "MultiLineString",
+        "coordinates": [
+          [
+            [
+              0,
+              0
+            ],
+            [
+              1,
+              0
+            ]
+          ],
+          [
+            [
+              1,
+              0
+            ],
+            [
+              1,
+              1
+            ]
+          ]
+        ]
+      },
+      "wkt": "MULTILINESTRING((0 0,1 0),(1 0,1 1))",
+      "expect": "hash",
+      "sha256": "2d26a99b9da745ad57ea3caf3dd2026406ac451eed5952a09229fd89d30340ab",
+      "same_as": null,
+      "note": "line_canonical split into two touching parts (OGC Equals), own digest: parts are never merged"
+    },
+    {
+      "name": "multiline_order_swapped",
+      "geojson": {
+        "type": "MultiLineString",
+        "coordinates": [
+          [
+            [
+              1,
+              0
+            ],
+            [
+              1,
+              1
+            ]
+          ],
+          [
+            [
+              0,
+              0
+            ],
+            [
+              1,
+              0
+            ]
+          ]
+        ]
+      },
+      "wkt": null,
+      "expect": "hash",
+      "sha256": "2d26a99b9da745ad57ea3caf3dd2026406ac451eed5952a09229fd89d30340ab",
+      "same_as": "multiline_canonical",
+      "note": "members sort by canonical bytes"
+    },
+    {
+      "name": "multiline_member_reversed",
+      "geojson": {
+        "type": "MultiLineString",
+        "coordinates": [
+          [
+            [
+              0,
+              0
+            ],
+            [
+              1,
+              0
+            ]
+          ],
+          [
+            [
+              1,
+              1
+            ],
+            [
+              1,
+              0
+            ]
+          ]
+        ]
+      },
+      "wkt": null,
+      "expect": "hash",
+      "sha256": "2d26a99b9da745ad57ea3caf3dd2026406ac451eed5952a09229fd89d30340ab",
+      "same_as": "multiline_canonical",
+      "note": "each member ignores its own direction"
+    },
+    {
+      "name": "multiline_single_member",
+      "geojson": {
+        "type": "MultiLineString",
+        "coordinates": [
+          [
+            [
+              0,
+              0
+            ],
+            [
+              1,
+              0
+            ]
+          ]
+        ]
+      },
+      "wkt": null,
+      "expect": "hash",
+      "sha256": "5b0e2167b8ecceab5ee45d34b85dd9313f1580d255e0cf51d2f89de1a1f9312b",
+      "same_as": null,
+      "note": "one-member multi: not line_single_pass (the type tag differs)"
+    },
+    {
+      "name": "multiline_duplicate_member",
+      "geojson": {
+        "type": "MultiLineString",
+        "coordinates": [
+          [
+            [
+              0,
+              0
+            ],
+            [
+              1,
+              0
+            ]
+          ],
+          [
+            [
+              1,
+              0
+            ],
+            [
+              0,
+              0
+            ]
+          ]
+        ]
+      },
+      "wkt": null,
+      "expect": "hash",
+      "sha256": "a4ce48e420d60feae92a6bb2394d7e0647a7ad68d4a553ca8a7ffea3d4d9e85f",
+      "same_as": null,
+      "note": "duplicate members are kept, so this is not multiline_single_member"
+    },
+    {
       "name": "degenerate_sliver",
       "geojson": {
         "type": "Polygon",
@@ -1151,6 +1810,60 @@
       "sha256": null,
       "same_as": null,
       "note": "self-intersecting bowtie (v1's bowtie_makevalid reborn): its exact integer shoelace is zero \u2014 v2 refuses what v1 silently repaired/vanished"
+    },
+    {
+      "name": "degenerate_line",
+      "geojson": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            0,
+            0
+          ],
+          [
+            1e-08,
+            0
+          ]
+        ]
+      },
+      "wkt": null,
+      "expect": "error",
+      "sha256": null,
+      "same_as": null,
+      "note": "both vertices snap onto one lattice point"
+    },
+    {
+      "name": "degenerate_multiline_member",
+      "geojson": {
+        "type": "MultiLineString",
+        "coordinates": [
+          [
+            [
+              0,
+              0
+            ],
+            [
+              1,
+              0
+            ]
+          ],
+          [
+            [
+              5,
+              5
+            ],
+            [
+              5,
+              5.00000001
+            ]
+          ]
+        ]
+      },
+      "wkt": null,
+      "expect": "error",
+      "sha256": null,
+      "same_as": null,
+      "note": "one bad member rejects the whole geometry"
     }
   ]
 }

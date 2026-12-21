@@ -55,8 +55,8 @@ from geoid.services.exceptions import (
 
 logger = logging.getLogger(__name__)
 
-# Geometry validity (ST_IsValid), supported-type (Point/MultiPoint/Polygon/
-# MultiPolygon — lines and GeometryCollection rejected), and non-empty are enforced
+# Geometry validity (ST_IsValid), supported-type (Point/LineString/Polygon and their
+# Multi forms — GeometryCollection rejected), and non-empty are enforced
 # by CHECK constraints on the INSERT (SQLSTATE 23514), and so is latitude within the
 # CRS area of use (ck_place_geom_lat_in_crs_area, ADR-012). The supported-type gate,
 # the EPSG:4326 latitude mirror, the identity-lattice limit and RFC 7946 structure

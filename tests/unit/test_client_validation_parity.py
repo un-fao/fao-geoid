@@ -79,6 +79,26 @@ _STRUCTURED = {
         {"type": "Polygon", "coordinates": [[[0, 0], [1, 1], [1, 0], [0, 1], [0, 0]]]}
     ),
     "linestring": _feature({"type": "LineString", "coordinates": [[0, 0], [1, 1]]}),
+    "closed_linestring": _feature({"type": "LineString", "coordinates": _SQUARE}),
+    "crossing_linestring": _feature(
+        {"type": "LineString", "coordinates": [[0, 0], [2, 2], [2, 0], [0, 2]]}
+    ),
+    "one_position_linestring": _feature({"type": "LineString", "coordinates": [[0, 0]]}),
+    "empty_linestring": _feature({"type": "LineString", "coordinates": []}),
+    "degenerate_linestring": _feature({"type": "LineString", "coordinates": [[0, 0], [1e-8, 0]]}),
+    "linestring_z": _feature({"type": "LineString", "coordinates": [[0, 0, 1], [1, 1, 1]]}),
+    "linestring_nested": _feature({"type": "LineString", "coordinates": [[[0, 0], [1, 1]]]}),
+    "multilinestring": _feature(
+        {"type": "MultiLineString", "coordinates": [[[0, 0], [1, 1]], [[1, 1], [2, 0]]]}
+    ),
+    "multilinestring_empty_member": _feature(
+        {"type": "MultiLineString", "coordinates": [[[0, 0], [1, 1]], []]}
+    ),
+    "multilinestring_degenerate_member": _feature(
+        {"type": "MultiLineString", "coordinates": [[[0, 0], [1, 1]], [[3, 3], [3, 3]]]}
+    ),
+    "multilinestring_flat": _feature({"type": "MultiLineString", "coordinates": [[0, 0], [1, 1]]}),
+    "linear_ring": _feature({"type": "LinearRing", "coordinates": _SQUARE}),
     "geometry_collection": _feature({"type": "GeometryCollection", "geometries": []}),
     "null_geometry": _feature(None),
 }
@@ -97,6 +117,12 @@ _WKT = {
     "point_empty": "POINT EMPTY",
     "polygon_empty": "POLYGON EMPTY",
     "linestring": "LINESTRING (0 0, 1 1)",
+    "linestring_z": "LINESTRING Z (0 0 1, 1 1 1)",
+    "linestring_one_position": "LINESTRING (0 0)",
+    "linestring_degenerate": "LINESTRING (0 0, 0.00000001 0)",
+    "linear_ring": "LINEARRING (0 0, 1 0, 1 1, 0 0)",
+    "multilinestring": "MULTILINESTRING ((0 0, 1 1), (1 1, 2 0))",
+    "multilinestring_empty_member": "MULTILINESTRING ((0 0, 1 1), EMPTY)",
     "ewkt": "SRID=4326;POINT (1 2)",
     "garbage": "not wkt at all",
     "type_prefix": "POINTS (1 2)",

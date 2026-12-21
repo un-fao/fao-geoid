@@ -92,7 +92,7 @@ job) is planned but not available yet.
 curl -s http://localhost:8000/items/bulk -H 'Content-Type: application/json' -d '{
   "type": "FeatureCollection", "features": [
     {"type": "Feature", "geometry": {"type": "Point", "coordinates": [12.4, 45.7]}},
-    {"type": "Feature", "geometry": {"type": "LineString", "coordinates": [[0, 0], [1, 1]]}}
+    {"type": "Feature", "geometry": {"type": "GeometryCollection", "geometries": []}}
   ]
 }'
 ```
@@ -128,7 +128,8 @@ curl -s http://localhost:8000/bulk_resolve -H 'Content-Type: application/json' -
 
 ### What is accepted
 
-- Geometry types `Point`, `MultiPoint`, `Polygon`, `MultiPolygon`; lines and collections are rejected.
+- Geometry types `Point`, `MultiPoint`, `LineString`, `MultiLineString`, `Polygon`, `MultiPolygon`;
+  collections are rejected. Lines may cross themselves; polygons may not.
 - WGS 84 longitude/latitude, 2D only. Any Z ordinate is rejected.
 - Latitude must lie within [-90, 90], the EPSG:4326 area of use. Longitude has no range check,
   so a vertex that overshoots ±180 is stored as submitted
@@ -142,11 +143,18 @@ curl -s http://localhost:8000/bulk_resolve -H 'Content-Type: application/json' -
 ## How identity works
 
 The geoid is a pure function of the geometry. Each coordinate is snapped to a 1e-7° lattice
-(about 1 cm) as an integer; rings are normalised (orientation, start vertex, part order);
-the result is serialised and hashed with SHA-256; the first 128 bits are stamped as a UUIDv8.
+(about 1 cm) as an integer; rings, lines and parts are normalised (orientation, start vertex, part
+order); the result is serialised and hashed with SHA-256; the first 128 bits are stamped as a UUIDv8.
 
 - **Exact match, not proximity.** Two shapes get one geoid only if they land on the same lattice
   cells. Nearby shapes are different places.
+- **Lines have no direction.** A line and its reverse get one geoid, and so do two listings of a
+  closed line that start at different vertices. Resolving returns the vertex order that was submitted
+  first, with no notice to whoever submits the reverse later, so keep flow, travel or survey
+  direction in your own data. A closed line and the polygon it encloses are different places. So are
+  a line and the same line with an extra vertex, a retraced stretch, or split into parts. A vertex
+  that lands on the same lattice cell as the one before it does not count
+  ([ADR-013](docs/adr/ADR-013-line-geometries.md)).
 - **Engine-independent.** The canonical form uses integer arithmetic only, so it is identical on
   every PostGIS build.
 - **Implemented in SQL, mirrored in Python.** The database computes the geoid; the pure-Python
@@ -158,7 +166,8 @@ the result is serialised and hashed with SHA-256; the first 128 bits are stamped
 Design records: [ADR-004](docs/adr/ADR-004-deterministic-geoid.md),
 [ADR-007](docs/adr/ADR-007-identity-recipe-v2.md), [ADR-009](docs/adr/ADR-009-idempotent-mint-and-narrowed-public-surface.md),
 [ADR-010](docs/adr/ADR-010-bulk-resolve.md), [ADR-011](docs/adr/ADR-011-python-client.md),
-[ADR-012](docs/adr/ADR-012-latitude-only-coordinate-bounds.md).
+[ADR-012](docs/adr/ADR-012-latitude-only-coordinate-bounds.md),
+[ADR-013](docs/adr/ADR-013-line-geometries.md).
 
 ## Python package
 

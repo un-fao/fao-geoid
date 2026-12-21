@@ -33,7 +33,8 @@ class Place(Base):
         # (uq_place_collection_external_id) excluding the public collection's
         # runtime UUID — inexpressible here, DB-only since migration 0012.
         CheckConstraint(
-            "GeometryType(geom) IN ('POINT', 'MULTIPOINT', 'POLYGON', 'MULTIPOLYGON')",
+            "GeometryType(geom) IN ('POINT', 'MULTIPOINT', 'POLYGON', 'MULTIPOLYGON', "
+            "'LINESTRING', 'MULTILINESTRING')",
             name="ck_place_geom_is_supported",
         ),
         CheckConstraint("NOT ST_IsEmpty(geom)", name="ck_place_geom_not_empty"),

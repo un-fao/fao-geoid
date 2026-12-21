@@ -152,10 +152,8 @@ class WktCodec:
     before GEOS parses, so its lenient reader cannot change what was submitted.
     Every rejection is a ``ValueError``, so it answers 422 on a single POST and
     ``schema_invalid`` on a bulk row.
-    Point/MultiPoint/Polygon/MultiPolygon decode to a dict the schema accepts; an
-    unsupported but parseable line (LineString, MultiLineString) decodes to a dict
-    and is then rejected by the schema's supported-geometry discriminator, uniform
-    with a GeoJSON line.
+    Every type that decodes (points, lines, polygons and their multi forms) is one
+    the schema accepts.
     """
 
     def decode(self, raw: dict | str) -> dict:

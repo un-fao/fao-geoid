@@ -10,7 +10,14 @@ from datetime import datetime
 from typing import Any, Literal
 
 from geojson_pydantic import Feature
-from geojson_pydantic.geometries import MultiPoint, MultiPolygon, Point, Polygon
+from geojson_pydantic.geometries import (
+    LineString,
+    MultiLineString,
+    MultiPoint,
+    MultiPolygon,
+    Point,
+    Polygon,
+)
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from geoid.domain.geometry_format import TWO_D_ONLY_MESSAGE, decode_geometry
@@ -18,9 +25,9 @@ from geoid.domain.geometry_identity import canonical_bytes
 from geoid.domain.identifiers import derive_identifiers
 from geoid.schemas.ogc import FeatureModel
 
-# Accepted geometry types. Lines and GeometryCollection are NOT accepted and are
-# rejected at the schema boundary (422).
-SupportedGeometry = Point | MultiPoint | Polygon | MultiPolygon
+# Accepted geometry types. GeometryCollection is NOT accepted and is rejected at the
+# schema boundary (422).
+SupportedGeometry = Point | MultiPoint | LineString | MultiLineString | Polygon | MultiPolygon
 
 # Coordinate rule (ADR-012). The authority is the database CHECK
 # ck_place_geom_lat_in_crs_area, which bounds latitude by the CRS area of use read
@@ -43,9 +50,10 @@ LATTICE_OVERFLOW_MESSAGE = (
 def iter_positions(coordinates: Any) -> Iterator[tuple[float, float]]:
     """Yield every (lon, lat) position in an arbitrarily nested coordinate array.
 
-    Works across Point ([lon,lat]), MultiPoint, Polygon (list[ring]) and
-    MultiPolygon (list[polygon]) nesting; a leaf position is a sequence whose
-    first element is a number.
+    Works across Point ([lon,lat]), MultiPoint and LineString (list[position]),
+    MultiLineString and Polygon (list[list[position]]) and MultiPolygon
+    (list[polygon]) nesting; a leaf position is a sequence whose first element is a
+    number.
     """
     if isinstance(coordinates, (list, tuple)) and coordinates:
         head = coordinates[0]
@@ -108,10 +116,12 @@ class PlaceCreate(Feature[SupportedGeometry, dict[str, Any] | None]):
     """Incoming GeoJSON Feature for a place.
 
     The optional GeoJSON ``id`` member becomes the place's ``external_id``
-    (collection-scoped unique). Geometry must be a Point/MultiPoint/Polygon/
-    MultiPolygon in EPSG:4326 (lines and GeometryCollection are rejected),
-    supplied either as a GeoJSON geometry object **or** as a WKT string
-    (a vendor extension; both single create and per-feature bulk). ``properties``
+    (collection-scoped unique). Geometry must be a Point/MultiPoint/LineString/
+    MultiLineString/Polygon/MultiPolygon in EPSG:4326 (GeometryCollection is
+    rejected). A line and its reverse are the same geometry and share one geoid;
+    resolving it returns the vertex order that was submitted first. The geometry is
+    supplied either as a GeoJSON geometry object **or** as a WKT string (a vendor
+    extension; both single create and per-feature bulk). ``properties``
     is optional (a deliberate RFC 7946 input leniency); when provided it is
     accepted but never persisted — provenance records only
     schema/created_by/originating_instance.
@@ -158,10 +168,11 @@ class PlaceCreate(Feature[SupportedGeometry, dict[str, Any] | None]):
             _check_position(lon, lat)
         # The geometry must have a v2 identity (recipe v2, ADR-007): a ring that
         # collapses below 3 distinct 1e-7-lattice vertices (or to zero lattice
-        # area), or a MultiPolygon member without rings, raises ValueError here →
-        # a clear 422 (uniform for GeoJSON + WKT, single + bulk) rather than the DB
-        # backstop (GD001). Same rationale as the Z rejection above (ADR-006): an
-        # identity service must not silently merge or vanish distinct submissions.
+        # area), a line that collapses below 2, or a MultiPolygon member without
+        # rings, raises ValueError here → a clear 422 (uniform for GeoJSON + WKT,
+        # single + bulk) rather than the DB backstop (GD001). Same rationale as the Z
+        # rejection above (ADR-006): an identity service must not silently merge or
+        # vanish distinct submissions.
         canonical_bytes({"type": self.geometry.type, "coordinates": self.geometry.coordinates})
         return self
 
@@ -233,7 +244,7 @@ class PlaceRecord(BaseModel):
 # unrecognised integrity violation answers 500 there, one rejected row here).
 BulkRejectReason = Literal[
     "schema_invalid",  # failed the PlaceCreate pydantic schema (single-row 422)
-    "invalid_geometry",  # unsupported type (line/GC) / not ST_IsValid / unparseable GeoJSON (422)
+    "invalid_geometry",  # unsupported type / not ST_IsValid / unparseable GeoJSON (422)
     "external_id_conflict",  # duplicate (collection, external_id) — 409
     "geoid_conflict",  # geoid PK collision — 409 (backstop)
     "internal_error",  # unrecognised integrity constraint — logged, surfaced honestly

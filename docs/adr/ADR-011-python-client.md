@@ -53,9 +53,13 @@ what the language specifies: one IEEE-754 binary64 multiply, round-half-even, ar
 integers, big-endian `struct` and `hashlib.sha256`. No third-party library touches the identity
 bytes.
 
-One kind of edit is allowed: a speedup that keeps every byte of the output identical. It updates
-the pin in the same change, and it needs the corpus to regenerate without `--force` and the
-differential test to pass.
+Two kinds of edit are allowed. Both update the pin in the same change, and both need the corpus to
+regenerate without `--force` and the differential test to pass:
+
+- a speedup that keeps every byte of the output identical;
+- support for a geometry type the recipe rejected until then, if every existing function and branch
+  stays textually unchanged. LineString and MultiLineString were added this way
+  ([ADR-013](ADR-013-line-geometries.md)).
 
 ### 5. The package API
 

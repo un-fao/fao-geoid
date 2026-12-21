@@ -12,6 +12,7 @@ the deploy-time record.
 
 from __future__ import annotations
 
+import math
 import time
 
 import pytest
@@ -78,10 +79,27 @@ async def deployed_scale_client(db_clean):
         yield http_client
 
 
-async def test_max_size_bulk_request_fits_the_request_window(deployed_scale_client):
+def _closed_line(i: int) -> dict:
+    # 25 vertices: 93% of production geometries have 25 or fewer. Closed is the
+    # costly case, because it looks for the start vertex in both directions.
+    x = -170.0 + (i % 3000) * 0.001
+    y = -80.0 + (i // 3000) * 0.001
+    ring = [
+        [x + 4e-4 * math.cos(k * math.pi / 12), y + 4e-4 * math.sin(k * math.pi / 12)]
+        for k in range(24)
+    ]
+    return {
+        "type": "Feature",
+        "geometry": {"type": "LineString", "coordinates": [*ring, ring[0]]},
+        "properties": {},
+    }
+
+
+@pytest.mark.parametrize("make_feature", [_distinct_square, _closed_line])
+async def test_max_size_bulk_request_fits_the_request_window(deployed_scale_client, make_feature):
     body = {
         "type": "FeatureCollection",
-        "features": [_distinct_square(i) for i in range(_DEPLOYED_BULK_MAX)],
+        "features": [make_feature(i) for i in range(_DEPLOYED_BULK_MAX)],
     }
 
     started = time.perf_counter()
@@ -95,7 +113,9 @@ async def test_max_size_bulk_request_fits_the_request_window(deployed_scale_clie
         "accepted": _DEPLOYED_BULK_MAX,
         "rejected": 0,
     }
-    print(f"\nbulk timing gate: {_DEPLOYED_BULK_MAX} features in {elapsed:.1f}s")
+    print(
+        f"\nbulk timing gate: {_DEPLOYED_BULK_MAX} features ({make_feature.__name__}) in {elapsed:.1f}s"
+    )
     assert elapsed < _CEILING_SECONDS, (
         f"max-size bulk took {elapsed:.1f}s (> {_CEILING_SECONDS}s gate) — the v2 "
         "hash path may have regressed pathologically; profile before deploying"

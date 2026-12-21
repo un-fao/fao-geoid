@@ -125,10 +125,19 @@ def _polygon(value: object) -> list[list[list[float]]]:
     return [_ring(r) for r in _sequence(value, "a polygon")]
 
 
+def _line(value: object) -> list[list[float]]:
+    line = [_position(p) for p in _sequence(value, "a line")]
+    if len(line) < 2:
+        raise InvalidGeometryError("a line needs at least 2 positions")
+    return line
+
+
 _PARSERS = {
     "MultiPoint": lambda c: [_position(p) for p in c],
     "Polygon": _polygon,
     "MultiPolygon": lambda c: [_polygon(p) for p in c],
+    "LineString": _line,
+    "MultiLineString": lambda c: [_line(p) for p in c],
 }
 
 
@@ -141,8 +150,8 @@ def normalize_geometry(geometry: Mapping[str, Any]) -> dict[str, Any]:
     parse = _PARSERS.get(kind) if isinstance(kind, str) else None
     if parse is None:
         raise InvalidGeometryError(
-            f"unsupported geometry type {kind!r}: expected Point, MultiPoint, Polygon "
-            "or MultiPolygon"
+            f"unsupported geometry type {kind!r}: expected Point, MultiPoint, "
+            "LineString, MultiLineString, Polygon or MultiPolygon"
         )
     if not _sequence(coordinates, "coordinates"):
         raise InvalidGeometryError("geometry is empty: it carries no coordinates")

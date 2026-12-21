@@ -15,7 +15,7 @@ import uuid
 
 import pytest
 
-from fao_geoid._identity import _least_rotation
+from fao_geoid._identity import _canon_line, _least_rotation
 from geoid.domain import geometry_identity as gi
 
 pytestmark = pytest.mark.unit
@@ -263,12 +263,147 @@ def test_degenerate_error_is_a_value_error():
     assert issubclass(gi.DegenerateGeometryError, ValueError)
 
 
+# --- Lines (ADR-013) ------------------------------------------------------------
+
+
+def _line(*positions) -> dict:
+    return {"type": "LineString", "coordinates": [list(p) for p in positions]}
+
+
+def _multiline(*lines) -> dict:
+    return {"type": "MultiLineString", "coordinates": [[list(p) for p in line] for line in lines]}
+
+
+_A, _B, _C, _D = (0, 0), (1, 0), (1, 1), (0, 1)
+_OPEN = _line(_A, _B, _C)
+_CLOSED = _line(_A, _B, _C, _D, _A)
+
+
+def test_open_line_byte_layout_starts_at_the_smaller_endpoint():
+    body = struct.pack(">i", 3) + struct.pack(">6q", 0, 0, gi.SCALE, 0, gi.SCALE, gi.SCALE)
+    assert gi.canonical_bytes(_line(_C, _B, _A)) == b"\x02\x05" + body
+
+
+def test_closed_line_byte_layout_keeps_the_closing_vertex():
+    # Forward from (0,0) goes to (1,0), backward to (0,1): backward is smaller.
+    s = gi.SCALE
+    body = struct.pack(">i", 5) + struct.pack(">10q", 0, 0, 0, s, s, s, s, 0, 0, 0)
+    assert gi.canonical_bytes(_CLOSED) == b"\x02\x05" + body
+
+
+def test_multiline_byte_layout_sorts_members():
+    s = gi.SCALE
+    first = struct.pack(">i", 2) + struct.pack(">4q", 0, 0, s, 0)
+    second = struct.pack(">i", 2) + struct.pack(">4q", s, 0, s, s)
+    expected = b"\x02\x06" + struct.pack(">i", 2) + first + second
+    assert gi.canonical_bytes(_multiline([_C, _B], [_A, _B])) == expected
+
+
+@pytest.mark.parametrize(
+    ("variant", "of"),
+    [
+        (_line(_C, _B, _A), _OPEN),
+        (_line((1e-8, 0), _B, _C), _OPEN),
+        (_line(_A, _B, _B, (1.00000001, 0), _C, _C), _OPEN),
+        (_line(_C, _D, _A, _B, _C), _CLOSED),
+        (_line(_A, _D, _C, _B, _A), _CLOSED),
+        (_line(_A, _B, _C, _D, (1e-8, 0)), _CLOSED),
+        (_multiline([_A, _B], [_C, _D]), _multiline([_C, _D], [_A, _B])),
+        (_multiline([_A, _B], [_C, _D]), _multiline([_B, _A], [_C, _D])),
+    ],
+    ids=[
+        "reversed",
+        "jittered",
+        "repeated_points",
+        "closed_rotated",
+        "closed_reversed",
+        "closed_after_snapping",
+        "members_swapped",
+        "member_reversed",
+    ],
+)
+def test_lines_that_share_an_identity(variant, of):
+    assert gi.canonical_bytes(variant) == gi.canonical_bytes(of)
+
+
+_EIGHT = _line((1, 1), (0, 0), (0, 2), (1, 1), (2, 0), (2, 2), (1, 1))
+_EIGHT_LOOP_FLIPPED = _line((1, 1), (0, 0), (0, 2), (1, 1), (2, 2), (2, 0), (1, 1))
+
+
+@pytest.mark.parametrize(
+    ("one", "other"),
+    [
+        (_OPEN, _line(_A, (0.5, 0), _B, _C)),
+        (_line(_A, _B, _A), _line(_A, _B)),
+        (_EIGHT, _EIGHT_LOOP_FLIPPED),
+        (_OPEN, _multiline([_A, _B], [_B, _C])),
+        (_OPEN, _multiline([_A, _B, _C])),
+        (_multiline([_A, _B]), _multiline([_A, _B], [_A, _B])),
+        (_CLOSED, _SQUARE),
+        (_OPEN, {"type": "MultiPoint", "coordinates": [_A, _B, _C]}),
+    ],
+    ids=[
+        "collinear_vertex",
+        "retraced",
+        "loop_flipped",
+        "split_into_parts",
+        "one_member_multi",
+        "duplicate_member",
+        "closed_line_and_its_polygon",
+        "line_and_its_vertices",
+    ],
+)
+def test_lines_that_cover_the_same_points_but_have_their_own_identity(one, other):
+    # The first six pairs are equal under OGC Equals; ADR-013 lists them as deliberate.
+    assert gi.canonical_bytes(one) != gi.canonical_bytes(other)
+
+
+def test_self_crossing_line_has_an_identity():
+    crossing = _line((0, 0), (2, 2), (2, 0), (0, 2))
+    assert gi.canonical_bytes(crossing)[:2] == b"\x02\x05"
+
+
+@pytest.mark.parametrize(
+    "geometry",
+    [
+        _line((0, 0), (1e-8, 0)),
+        _line((3, 3), (3, 3), (3, 3)),
+        _multiline([_A, _B], [(5, 5), (5, 5)]),
+        _multiline([_A, _B], []),
+    ],
+    ids=["snaps_to_a_point", "one_point_repeated", "bad_member", "empty_member"],
+)
+def test_degenerate_lines_are_rejected(geometry):
+    with pytest.raises(gi.DegenerateGeometryError, match="line collapses to"):
+        gi.canonical_bytes(geometry)
+
+
+def test_canonical_line_matches_brute_force():
+    # The rule stated directly: the smallest sequence among every allowed listing.
+    rng = random.Random(20_261_222)
+    for _ in range(3_000):
+        cells = [(rng.randint(-1, 1), rng.randint(0, 1)) for _ in range(rng.randint(2, 6))]
+        cells = cells * rng.randint(1, 3)
+        if rng.random() < 0.6:
+            cells.append(cells[0])
+        points = [p for i, p in enumerate(cells) if i == 0 or p != cells[i - 1]]
+        if len(points) < 2:
+            continue
+        if points[0] == points[-1]:
+            ring = points[:-1]
+            listings = [[*r, r[0]] for d in (ring, ring[::-1]) for r in _rotations(d)]
+        else:
+            listings = [points, points[::-1]]
+        degrees = [[x / 1e7, y / 1e7] for x, y in cells]
+        assert _canon_line(degrees) == min(listings), cells
+
+
 # --- Malformed input -----------------------------------------------------------
 
 
 def test_unsupported_type_is_rejected():
     with pytest.raises(ValueError, match="unsupported geometry type"):
-        gi.canonical_bytes({"type": "LineString", "coordinates": [[0, 0], [1, 1]]})
+        gi.canonical_bytes({"type": "GeometryCollection", "geometries": []})
 
 
 def test_empty_geometry_is_rejected():
