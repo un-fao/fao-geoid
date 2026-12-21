@@ -43,6 +43,18 @@ def test_mint_accepts_every_input_form(value):
     assert mint(value) == UNIT_SQUARE_GEOID
 
 
+def test_mint_gives_a_line_and_its_reverse_one_geoid():
+    line = {"type": "LineString", "coordinates": [[0, 0], [2, 1], [5, 3]]}
+    reverse = {"type": "LineString", "coordinates": [[5, 3], [2, 1], [0, 0]]}
+    assert mint(line) == mint(reverse)
+
+
+def test_check_valid_accepts_a_self_crossing_line():
+    pytest.importorskip("shapely")
+    crossing = {"type": "LineString", "coordinates": [[0, 0], [2, 2], [2, 0], [0, 2]]}
+    assert mint(crossing, check_valid=True) == mint(crossing)
+
+
 def test_mint_of_wkt_matches_geojson():
     pytest.importorskip("shapely")
     assert mint("POLYGON((0 0,1 0,1 1,0 1,0 0))") == UNIT_SQUARE_GEOID
@@ -51,7 +63,11 @@ def test_mint_of_wkt_matches_geojson():
 @pytest.mark.parametrize(
     ("value", "message"),
     [
-        ({"type": "LineString", "coordinates": [[0, 0], [1, 1]]}, "unsupported geometry type"),
+        ({"type": "LinearRing", "coordinates": [[0, 0], [1, 1]]}, "unsupported geometry type"),
+        ({"type": "GeometryCollection", "geometries": []}, "unsupported geometry type"),
+        ({"type": "LineString", "coordinates": [[0, 0]]}, "at least 2"),
+        ({"type": "LineString", "coordinates": [[0, 0], [1e-8, 0]]}, "degenerates"),
+        ({"type": "MultiLineString", "coordinates": [[[0, 0], [1, 1]], []]}, "at least 2"),
         ({"type": "MultiPoint", "coordinates": []}, "geometry is empty"),
         ({"type": "Point", "coordinates": [0, 0, 5]}, "2D-only"),
         ({"type": "Point", "coordinates": [float("nan"), 0]}, "finite numbers"),

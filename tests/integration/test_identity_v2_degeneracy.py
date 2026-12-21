@@ -5,7 +5,8 @@ Two-layer enforcement, both pinned here:
 1. **Schema pre-check** (``PlaceCreate``): the normal path — a geometry that
    degenerates on the 1e-7 lattice answers a clean 422 on the single route and a
    ``schema_invalid`` reject on bulk, before any DB round-trip.
-2. **DB backstop** (SQLSTATE ``GD001`` from ``geoid_canon_ring_v2``): writes that
+2. **DB backstop** (SQLSTATE ``GD001`` from ``geoid_canon_ring_v2`` and
+   ``geoid_canon_line_v2``): writes that
    bypass the schema (raw repo calls) still cannot store a degenerate geometry —
    and this empirically verifies asyncpg surfaces the custom SQLSTATE through the
    arbiter INSERT, the one driver behavior the design leaned on.
@@ -79,11 +80,20 @@ async def test_bulk_degenerate_feature_is_one_schema_invalid_reject(client):
     assert "identity precision" in rejected["detail"]
 
 
-async def test_repo_insert_of_degenerate_geometry_raises_gd001(session):
+@pytest.mark.parametrize(
+    "geometry",
+    [
+        {"type": "Polygon", "coordinates": _SLIVER_COORDS},
+        {"type": "LineString", "coordinates": [[0, 0], [1e-8, 0]]},
+        {"type": "MultiLineString", "coordinates": [[[0, 0], [1, 1]], [[5, 5], [5, 5]]]},
+    ],
+    ids=["polygon", "line", "multiline_member"],
+)
+async def test_repo_insert_of_degenerate_geometry_raises_gd001(session, geometry):
     # The driver-level pin: the arbiter CTE's hash call raises the custom
     # SQLSTATE and asyncpg surfaces it on the wrapped error.
     collection = await _public_collection(session)
-    geojson = json.dumps({"type": "Polygon", "coordinates": _SLIVER_COORDS})
+    geojson = json.dumps(geometry)
     with pytest.raises(DBAPIError) as exc_info:
         await place_repo.insert_place(
             session,

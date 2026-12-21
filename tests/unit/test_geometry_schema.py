@@ -1,7 +1,7 @@
 """Unit tests for ingest validation (RFC 7946 + lon/lat bounds + supported types).
 
-Supported geometry types: Point, MultiPoint, Polygon, MultiPolygon. Lines and
-GeometryCollection are rejected at the schema boundary (422).
+Supported geometry types: Point, LineString, Polygon and their Multi forms.
+GeometryCollection is rejected at the schema boundary (422).
 """
 
 from __future__ import annotations
@@ -103,27 +103,45 @@ def test_accepts_multipoint():
     assert feature.geometry.type == "MultiPoint"
 
 
-def test_rejects_linestring_geometry():
-    # Lines stay rejected by the supported-geometry discriminator.
-    with pytest.raises(ValidationError):
-        PlaceCreate.model_validate(
-            {
-                "type": "Feature",
-                "geometry": {"type": "LineString", "coordinates": [[0, 0], [1, 1]]},
-                "properties": {},
-            }
-        )
+@pytest.mark.parametrize(
+    "geometry",
+    [
+        {"type": "LineString", "coordinates": [[0, 0], [1, 1]]},
+        {"type": "LineString", "coordinates": [[0, 0], [2, 2], [2, 0], [0, 2]]},  # crosses itself
+        {"type": "MultiLineString", "coordinates": [[[0, 0], [1, 1]], [[5, 5], [6, 6]]]},
+    ],
+)
+def test_accepts_lines(geometry):
+    feature = PlaceCreate.model_validate({"type": "Feature", "geometry": geometry})
+    assert feature.geometry.type == geometry["type"]
 
 
-def test_rejects_multilinestring():
+@pytest.mark.parametrize(
+    "geometry",
+    [
+        {"type": "LineString", "coordinates": []},
+        {"type": "LineString", "coordinates": [[0, 0]]},
+        {"type": "LineString", "coordinates": [[0, 0], [1e-8, 0]]},  # one lattice point
+        {"type": "LineString", "coordinates": [[0, 0, 1], [1, 1, 1]]},
+        {"type": "LineString", "coordinates": [[0, 0], [0, 91]]},
+        {"type": "MultiLineString", "coordinates": []},
+        {"type": "MultiLineString", "coordinates": [[[0, 0], [1, 1]], []]},
+        {"type": "MultiLineString", "coordinates": [[[0, 0], [1, 1]], [[5, 5], [5, 5]]]},
+    ],
+    ids=[
+        "empty",
+        "one_position",
+        "degenerate",
+        "z",
+        "latitude",
+        "multi_empty",
+        "empty_member",
+        "degenerate_member",
+    ],
+)
+def test_rejects_unusable_lines(geometry):
     with pytest.raises(ValidationError):
-        PlaceCreate.model_validate(
-            {
-                "type": "Feature",
-                "geometry": {"type": "MultiLineString", "coordinates": [[[0, 0], [1, 1]]]},
-                "properties": {},
-            }
-        )
+        PlaceCreate.model_validate({"type": "Feature", "geometry": geometry})
 
 
 def test_rejects_empty_multipoint():

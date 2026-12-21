@@ -11,7 +11,7 @@ from fao_geoid import _identity
 
 pytestmark = pytest.mark.unit
 
-_PINNED_SHA256 = "628958ba75f92130e692069caed9c3a8249dc52c39ca28ea5237fba5339115c6"
+_PINNED_SHA256 = "03c71763c5f85012b81d0837407b477f2a921f2de4f2f5e9f0cb6f7302fca333"
 
 
 def test_identity_source_matches_the_pinned_digest():

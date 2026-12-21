@@ -178,14 +178,17 @@ async def test_bulk_invalid_geometry_rejected_batch_continues(client):
 
 
 async def test_bulk_schema_invalid_rejected_batch_continues(client):
-    # A LineString fails the supported-geometry PlaceCreate schema -> one
+    # A GeometryCollection fails the supported-geometry PlaceCreate schema -> one
     # schema_invalid row, never a 422 that sinks the whole request.
-    line = {
+    collection = {
         "type": "Feature",
-        "geometry": {"type": "LineString", "coordinates": [[0, 0], [1, 1]]},
+        "geometry": {
+            "type": "GeometryCollection",
+            "geometries": [{"type": "Point", "coordinates": [0, 0]}],
+        },
         "properties": {},
     }
-    resp = await client.post(_BULK, json=_fc(_square(10, 10), line, _square(20, 20)))
+    resp = await client.post(_BULK, json=_fc(_square(10, 10), collection, _square(20, 20)))
     assert resp.status_code == 200
     body = resp.json()
     assert body["summary"] == {"received": 3, "accepted": 2, "rejected": 1}
@@ -215,6 +218,20 @@ async def test_bulk_mints_mixed_point_and_polygon(client):
         feat = (await client.get(f"/{accepted['geoid']}")).json()
         types.add(feat["geometry"]["type"])
     assert types == {"Point", "MultiPoint", "Polygon"}
+
+
+async def test_bulk_mints_lines_and_dedups_a_reversed_one(client):
+    line = [[0, 0], [2, 1], [5, 3]]
+    features = [
+        {"type": "Feature", "geometry": {"type": "LineString", "coordinates": line}},
+        {"type": "Feature", "geometry": {"type": "LineString", "coordinates": line[::-1]}},
+        {"type": "Feature", "geometry": {"type": "MultiLineString", "coordinates": [line]}},
+        {"type": "Feature", "geometry": "LINESTRING (5 3, 2 1, 0 0)"},
+    ]
+    body = (await client.post(_BULK, json=_fc(*features))).json()
+    assert body["summary"] == {"received": 4, "accepted": 4, "rejected": 0}
+    single, reverse, multi, wkt = (a["geoid"] for a in body["accepted"])
+    assert single == reverse == wkt != multi
 
 
 async def test_bulk_accepts_wkt_string_geometry(client):

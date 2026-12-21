@@ -89,6 +89,14 @@ def _polygon(*rings) -> dict:
     return {"type": "Polygon", "coordinates": [list(ring) for ring in rings]}
 
 
+def _line(*positions) -> dict:
+    return {"type": "LineString", "coordinates": [list(p) for p in positions]}
+
+
+def _multiline(*lines) -> dict:
+    return {"type": "MultiLineString", "coordinates": [[list(p) for p in ln] for ln in lines]}
+
+
 _SQUARE = _polygon([[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]])
 
 VECTOR_CASES: tuple[VectorCase, ...] = (
@@ -310,6 +318,127 @@ VECTOR_CASES: tuple[VectorCase, ...] = (
         note="two members on the SAME lattice point — kept as two (no silent merge), "
         "so this digest differs from multipoint_single",
     ),
+    # --- LineString / MultiLineString (ADR-013) ---------------------------------
+    VectorCase(
+        name="line_canonical",
+        geojson=_line((0, 0), (1, 0), (1, 1)),
+        wkt="LINESTRING(0 0,1 0,1 1)",
+        note="open line, listed from its smaller endpoint",
+    ),
+    VectorCase(
+        name="line_reversed",
+        geojson=_line((1, 1), (1, 0), (0, 0)),
+        same_as="line_canonical",
+        note="direction is not part of identity",
+    ),
+    VectorCase(
+        name="line_subgrid_jitter",
+        geojson=_line((1e-8, 0), (1, 0), (1, 1)),
+        same_as="line_canonical",
+        note="1e-8 jitter, below the lattice",
+    ),
+    VectorCase(
+        name="line_repeated_point",
+        geojson=_line((0, 0), (1, 0), (1, 0), (1, 1)),
+        same_as="line_canonical",
+        note="consecutive equal lattice points collapse",
+    ),
+    VectorCase(
+        name="line_collinear_extra_vertex",
+        geojson=_line((0, 0), (0.5, 0), (1, 0), (1, 1)),
+        note="covers the same points as line_canonical (OGC Equals), own digest: vertices "
+        "are never simplified away, as for polygons",
+    ),
+    VectorCase(
+        name="line_single_pass",
+        geojson=_line((0, 0), (1, 0)),
+        note="one segment, the counterpart of line_retraced and multiline_duplicate_member",
+    ),
+    VectorCase(
+        name="line_retraced",
+        geojson=_line((0, 0), (1, 0), (0, 0)),
+        note="A B A covers the same points as A B (OGC Equals), own digest",
+    ),
+    VectorCase(
+        name="line_figure_eight",
+        geojson=_line((1, 1), (0, 0), (0, 2), (1, 1), (2, 0), (2, 2), (1, 1)),
+        note="closed line that touches itself",
+    ),
+    VectorCase(
+        name="line_figure_eight_loop_flipped",
+        geojson=_line((1, 1), (0, 0), (0, 2), (1, 1), (2, 2), (2, 0), (1, 1)),
+        note="same points as line_figure_eight with one loop walked the other way "
+        "(OGC Equals), own digest: only whole-line reversal is ignored",
+    ),
+    VectorCase(
+        name="line_self_crossing",
+        geojson=_line((0, 0), (2, 2), (2, 0), (0, 2)),
+        note="a self-crossing line is valid (not simple) and gets a geoid",
+    ),
+    VectorCase(
+        name="line_closed_square",
+        geojson=_line((0, 0), (1, 0), (1, 1), (0, 1), (0, 0)),
+        note="closed line around the unit square: never the digest of baseline_unit_square",
+    ),
+    VectorCase(
+        name="line_closed_rotated",
+        geojson=_line((1, 1), (0, 1), (0, 0), (1, 0), (1, 1)),
+        same_as="line_closed_square",
+        note="the start vertex of a closed line is not part of identity",
+    ),
+    VectorCase(
+        name="line_closed_reversed",
+        geojson=_line((0, 0), (0, 1), (1, 1), (1, 0), (0, 0)),
+        same_as="line_closed_square",
+        note="closed line walked the other way",
+    ),
+    VectorCase(
+        name="line_closed_after_snapping",
+        geojson=_line((0, 0), (1, 0), (1, 1), (0, 1), (1e-8, 0)),
+        same_as="line_closed_square",
+        note="open as submitted, closed on the lattice: closure is decided after quantization",
+    ),
+    VectorCase(
+        name="line_closed_repeated_lowest",
+        geojson=_line((0, 0), (1, 0), (1, 1), (0, 0), (0, 1), (0, 2), (0, 0)),
+        note="closed line that revisits its lowest vertex: the start needs the least rotation "
+        "(GEOS normalize takes the first occurrence and splits this shape)",
+    ),
+    VectorCase(
+        name="line_closed_repeated_lowest_rotated",
+        geojson=_line((0, 0), (0, 1), (0, 2), (0, 0), (1, 0), (1, 1), (0, 0)),
+        same_as="line_closed_repeated_lowest",
+        note="same closed line listed from the other visit to its lowest vertex",
+    ),
+    VectorCase(
+        name="multiline_canonical",
+        geojson=_multiline([(0, 0), (1, 0)], [(1, 0), (1, 1)]),
+        wkt="MULTILINESTRING((0 0,1 0),(1 0,1 1))",
+        note="line_canonical split into two touching parts (OGC Equals), own digest: parts "
+        "are never merged",
+    ),
+    VectorCase(
+        name="multiline_order_swapped",
+        geojson=_multiline([(1, 0), (1, 1)], [(0, 0), (1, 0)]),
+        same_as="multiline_canonical",
+        note="members sort by canonical bytes",
+    ),
+    VectorCase(
+        name="multiline_member_reversed",
+        geojson=_multiline([(0, 0), (1, 0)], [(1, 1), (1, 0)]),
+        same_as="multiline_canonical",
+        note="each member ignores its own direction",
+    ),
+    VectorCase(
+        name="multiline_single_member",
+        geojson=_multiline([(0, 0), (1, 0)]),
+        note="one-member multi: not line_single_pass (the type tag differs)",
+    ),
+    VectorCase(
+        name="multiline_duplicate_member",
+        geojson=_multiline([(0, 0), (1, 0)], [(1, 0), (0, 0)]),
+        note="duplicate members are kept, so this is not multiline_single_member",
+    ),
     # --- Lattice degeneracy: the recipe must REJECT, never merge or vanish ------
     VectorCase(
         name="degenerate_sliver",
@@ -331,6 +460,18 @@ VECTOR_CASES: tuple[VectorCase, ...] = (
         expect="error",
         note="self-intersecting bowtie (v1's bowtie_makevalid reborn): its exact "
         "integer shoelace is zero — v2 refuses what v1 silently repaired/vanished",
+    ),
+    VectorCase(
+        name="degenerate_line",
+        geojson=_line((0, 0), (1e-8, 0)),
+        expect="error",
+        note="both vertices snap onto one lattice point",
+    ),
+    VectorCase(
+        name="degenerate_multiline_member",
+        geojson=_multiline([(0, 0), (1, 0)], [(5, 5), (5, 5.00000001)]),
+        expect="error",
+        note="one bad member rejects the whole geometry",
     ),
 )
 

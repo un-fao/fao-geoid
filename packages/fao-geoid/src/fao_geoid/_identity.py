@@ -30,15 +30,26 @@ The spec (frozen; a change is an identity-version event):
 3. Polygon: exterior ring first, then holes sorted by canonical serialized
    bytes. MultiPolygon: polygon bodies sorted by canonical bytes. MultiPoint:
    members sorted by ``(x, y)``, duplicates kept (no silent merge).
+   Line (ADR-013): quantize, then collapse consecutive duplicates in a forward
+   pass only; fewer than 2 vertices left → **degenerate, reject**. An open line
+   (first != last lattice point) starts from its smaller endpoint. A closed line
+   drops the closing point, takes the smaller of the least rotations of the
+   forward and the reversed sequence, and appends the closing point again.
+   MultiLineString: members sorted by canonical bytes, duplicates kept, touching
+   members never merged. So direction never matters, nor does the start vertex of
+   a closed line; every other difference in the vertex sequence does.
 4. Serialization (big-endian throughout; deliberately not WKB)::
 
        canonical_bytes = 0x02 (version) || type_tag || body
        type_tag: Point=0x01  MultiPoint=0x02  Polygon=0x03  MultiPolygon=0x04
+                 LineString=0x05  MultiLineString=0x06
        ring            = int4 count || count × (int8 qx || int8 qy)
        Polygon body    = int4 nrings || exterior || sorted holes
        MultiPolygon    = int4 nparts || sorted polygon bodies
        MultiPoint body = int4 n || sorted (qx, qy) pairs
        Point body      = qx || qy
+       line            = int4 count || count × (int8 qx || int8 qy)
+       MultiLineString = int4 nlines || sorted lines
        geom_hash_v2    = sha256(canonical_bytes)
 
 5. No repair of any kind inside the hash pipeline (v1's ``ST_MakeValid`` leg is
@@ -79,6 +90,8 @@ _TYPE_TAGS = {
     "MultiPoint": b"\x02",
     "Polygon": b"\x03",
     "MultiPolygon": b"\x04",
+    "LineString": b"\x05",
+    "MultiLineString": b"\x06",
 }
 
 DEGENERATE_MESSAGE = "geometry degenerates at the identity precision (1e-7°)"
@@ -178,6 +191,29 @@ def _ring_bytes(vertices: list[tuple[int, int]]) -> bytes:
     )
 
 
+def _canon_line(line: list) -> list[tuple[int, int]]:
+    """Canonicalize one line to its lattice-vertex list (closing vertex included)."""
+    points: list[tuple[int, int]] = []
+    for position in line:
+        point = _quantize_position(position)
+        if not points or point != points[-1]:
+            points.append(point)
+    if len(points) < 2:
+        raise DegenerateGeometryError(
+            f"{DEGENERATE_MESSAGE}: line collapses to {len(points)} distinct lattice vertices"
+        )
+    if points[0] != points[-1]:
+        return min(points, points[::-1])  # the endpoints differ, so they decide
+
+    points.pop()
+    rotations = []
+    for sequence in (points, points[::-1]):
+        i = _least_rotation(sequence)
+        rotations.append(sequence[i:] + sequence[:i])
+    canonical = min(rotations)
+    return [*canonical, canonical[0]]
+
+
 def _polygon_body(rings: list) -> bytes:
     if not rings:
         raise ValueError("polygon has no rings")
@@ -213,6 +249,11 @@ def canonical_bytes(geometry: dict) -> bytes:
         )
     if geometry_type == "Polygon":
         return header + _polygon_body(coordinates)
+    if geometry_type == "LineString":
+        return header + _ring_bytes(_canon_line(coordinates))
+    if geometry_type == "MultiLineString":
+        lines = sorted(_ring_bytes(_canon_line(line)) for line in coordinates)
+        return header + struct.pack(">i", len(lines)) + b"".join(lines)
     bodies = sorted(_polygon_body(rings) for rings in coordinates)
     return header + struct.pack(">i", len(bodies)) + b"".join(bodies)
 

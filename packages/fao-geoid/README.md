@@ -28,11 +28,18 @@ mint(square)
 
 `mint` takes a GeoJSON geometry, a GeoJSON Feature, any object with `__geo_interface__`
 (a shapely geometry, for example) or a WKT string. WKT needs the `geometry` extra. Supported
-types are Point, MultiPoint, Polygon and MultiPolygon, in EPSG:4326 lon/lat, 2D only.
+types are Point, MultiPoint, LineString, MultiLineString, Polygon and MultiPolygon, in EPSG:4326
+lon/lat, 2D only.
+
+A line and its reverse get the same geoid, and so do two listings of a closed line that start at
+different vertices. The server keeps the vertex order it received first, so resolving a line can
+return the opposite direction to the one you submitted. Keep flow, travel or survey direction in your
+own data. A closed line and the polygon it encloses have different geoids. Registering a line needs a
+server that accepts lines (migration 0016 and later); an older one rejects it.
 
 Nothing is sent anywhere and nothing is registered. A geometry or Feature `id` the server would
 reject on structure (bad nesting, an unclosed ring, Z coordinates, a latitude outside [-90, 90], a
-ring that collapses on the lattice, an `id` that is not a string or integer) raises
+ring or line that collapses on the lattice, an `id` that is not a string or integer) raises
 `InvalidGeometryError`, which is also a `ValueError`. Other Feature members, such as
 `properties` and `bbox`, are ignored and never sent.
 

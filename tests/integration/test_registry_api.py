@@ -7,6 +7,8 @@ import uuid
 import pytest
 from sqlalchemy import text
 
+from fao_geoid import mint
+
 pytestmark = pytest.mark.integration
 
 
@@ -167,14 +169,63 @@ async def test_multipoint_geometry_mints_geoid(client):
     assert feat["geometry"]["type"] == "MultiPoint"
 
 
-async def test_linestring_rejected_422(client):
-    line = {
-        "type": "Feature",
-        "geometry": {"type": "LineString", "coordinates": [[0, 0], [1, 1]]},
-        "properties": {},
-    }
-    resp = await client.post("/collections/public/items", json=line)
+def _geometry_feature(geom_type: str, coordinates: list) -> dict:
+    return {"type": "Feature", "geometry": {"type": geom_type, "coordinates": coordinates}}
+
+
+@pytest.mark.parametrize(
+    ("geom_type", "coordinates", "wkt"),
+    [
+        ("LineString", [[0, 0], [2, 1], [5, 3]], "LINESTRING (0 0, 2 1, 5 3)"),
+        ("LineString", [[0, 0], [2, 2], [2, 0], [0, 2]], "LINESTRING (0 0, 2 2, 2 0, 0 2)"),
+        (
+            "MultiLineString",
+            [[[0, 0], [1, 1]], [[5, 5], [6, 6]]],
+            "MULTILINESTRING ((0 0, 1 1), (5 5, 6 6))",
+        ),
+    ],
+    ids=["line", "self_crossing_line", "multiline"],
+)
+async def test_lines_mint_and_resolve_as_geojson_and_wkt(client, geom_type, coordinates, wkt):
+    feature = _geometry_feature(geom_type, coordinates)
+    resp = await client.post("/items", json=feature)
+    assert resp.status_code == 201, resp.text
+    geoid = resp.json()["geoid"]
+    assert geoid == str(mint(feature))  # offline and online agree
+
+    resolved = (await client.get(f"/{geoid}")).json()
+    assert resolved["geometry"] == {"type": geom_type, "coordinates": coordinates}
+    as_wkt = (await client.get(f"/{geoid}", params={"format": "wkt"})).text
+    again = await client.post("/items", json=_wkt_feature(wkt))
+    assert again.json()["geoid"] == geoid
+    assert as_wkt.upper().replace(" ", "") == wkt.replace(" ", "")
+
+
+async def test_a_reversed_line_answers_the_geoid_and_direction_of_the_first_submission(client):
+    line = [[0, 0], [2, 1], [5, 3]]
+    first = await client.post("/items", json=_geometry_feature("LineString", line[::-1]))
+    second = await client.post("/items", json=_geometry_feature("LineString", line))
+
+    assert (first.status_code, second.status_code) == (201, 201)
+    assert second.json() == first.json()  # no sign that the submitted direction differs
+    resolved = (await client.get(f"/{first.json()['geoid']}")).json()
+    assert resolved["geometry"]["coordinates"] == line[::-1]
+
+
+async def test_a_closed_line_and_its_polygon_are_two_places(client):
+    ring = [[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]]
+    line = await client.post("/items", json=_geometry_feature("LineString", ring))
+    rotated = await client.post(
+        "/items", json=_geometry_feature("LineString", [*ring[2:], *ring[1:3]])
+    )
+    polygon = await client.post("/items", json=_geometry_feature("Polygon", [ring]))
+    assert line.json()["geoid"] == rotated.json()["geoid"] != polygon.json()["geoid"]
+
+
+async def test_degenerate_line_answers_422(client):
+    resp = await client.post("/items", json=_geometry_feature("LineString", [[0, 0], [1e-8, 0]]))
     assert resp.status_code == 422
+    assert "identity precision" in resp.text
 
 
 async def test_geometrycollection_rejected_422(client):

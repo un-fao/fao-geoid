@@ -46,7 +46,14 @@ class InsertResult:
     collection_slug: str | None = None
 
 
-_SUPPORTED_GEOM_TYPES = ("POINT", "MULTIPOINT", "POLYGON", "MULTIPOLYGON")
+_SUPPORTED_GEOM_TYPES = (
+    "POINT",
+    "MULTIPOINT",
+    "LINESTRING",
+    "MULTILINESTRING",
+    "POLYGON",
+    "MULTIPOLYGON",
+)
 
 
 async def geometry_invalid_reason(session: AsyncSession, geojson: str) -> str:

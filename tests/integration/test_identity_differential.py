@@ -243,3 +243,86 @@ async def test_sql_rejects_what_python_rejects_as_degenerate(session):
             await session.execute(_SINGLE_SQL, {"g": json.dumps(geometry)})
         assert sqlstate_of(info.value) == SQLSTATE_DEGENERATE_GEOMETRY, json.dumps(geometry)
         await session.rollback()
+
+
+LINE_SEED = 20_261_222
+
+
+def _line_coordinates(rng: random.Random, kind: int) -> list[list[float]]:
+    """An open, closed or periodic closed line; vertices repeat and cross freely."""
+    if kind == 2:
+        ring = _periodic_ring(rng)
+        return [*ring, [v + rng.choice([0, 3e-8]) for v in ring[0]]]  # closes on the lattice
+    points = [_point(rng) for _ in range(rng.randint(2, 30))]
+    if rng.random() < 0.3:  # shared x, so y decides the comparison
+        points = [[points[0][0], y] for _, y in points]
+    if rng.random() < 0.5:  # revisit earlier vertices, sometimes back to back
+        points += [list(rng.choice(points)) for _ in range(rng.randint(1, 6))]
+    if rng.random() < 0.3:
+        points.insert(1, list(points[0]))
+    return [*points, list(points[0])] if kind == 1 else points
+
+
+def _line_corpus() -> tuple[list[dict], list[dict]]:
+    rng = random.Random(LINE_SEED)
+    hashable, degenerate = [], []
+    for index in range(600):
+        if index % 30 == 29:
+            x, y = _point(rng)
+            geometry = {"type": "LineString", "coordinates": [[x, y], [x, y], [x, y]]}
+        elif index % 4 == 3:
+            members = [_line_coordinates(rng, rng.randrange(3)) for _ in range(rng.randint(1, 5))]
+            if rng.random() < 0.4:
+                members.append(list(reversed(rng.choice(members))))  # a duplicate member
+            geometry = {"type": "MultiLineString", "coordinates": members}
+        else:
+            geometry = {"type": "LineString", "coordinates": _line_coordinates(rng, index % 4)}
+        try:
+            canonical_bytes(geometry)
+        except DegenerateGeometryError:
+            degenerate.append(geometry)
+        else:
+            hashable.append(geometry)
+    return hashable, degenerate
+
+
+async def test_python_and_sql_agree_on_lines(session):
+    hashable, _ = _line_corpus()
+    assert len(hashable) > 550
+    await _assert_python_and_sql_agree(session, hashable, LINE_SEED)
+
+
+async def test_sql_rejects_the_lines_python_rejects(session):
+    _, degenerate = _line_corpus()
+    assert degenerate
+    good, dot = [[0, 0], [1, 1]], [[5, 5], [5, 5]]
+    degenerate.append({"type": "MultiLineString", "coordinates": [good, dot]})
+    for geometry in degenerate:
+        with pytest.raises(DBAPIError) as info:
+            await session.execute(_SINGLE_SQL, {"g": json.dumps(geometry)})
+        assert sqlstate_of(info.value) == SQLSTATE_DEGENERATE_GEOMETRY, json.dumps(geometry)
+        await session.rollback()
+
+
+@pytest.mark.parametrize(
+    "geometry",
+    [
+        {
+            "type": "LineString",
+            "coordinates": [[[0, 0], [1, 0], [0, 1]][i % 3] for i in range(100_000)],
+        },
+        {
+            "type": "MultiLineString",
+            "coordinates": [[[i * 0.01, 0], [i * 0.01, 1], [i * 0.01, 2]] for i in range(10_000)],
+        },
+    ],
+    ids=["long_periodic_closed_line", "many_members"],
+)
+async def test_large_lines_hash_well_inside_the_statement_timeout(session, geometry):
+    expected = hashlib.sha256(canonical_bytes(geometry)).digest()
+    started = time.perf_counter()
+    digest = await session.scalar(_DEFAULT_SQL, {"g": json.dumps(geometry)})
+    elapsed = time.perf_counter() - started
+    assert bytes(digest) == expected
+    print(f"\n{geometry['type']}: {elapsed:.1f}s in SQL")
+    assert elapsed < 20

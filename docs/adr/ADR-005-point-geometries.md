@@ -4,6 +4,8 @@
   [ADR-007](ADR-007-identity-recipe-v2.md) (recipe v2, 2026-07-02): the hash under the geoid is now
   the engine-independent integer-lattice recipe, not the frozen v1 SQL cited below — the
   point/multipoint *support* decision stands unchanged.
+- **Amended:** lines are accepted since 2026-12-21, see [ADR-013](ADR-013-line-geometries.md).
+  GeometryCollection stays rejected.
 - **Extends:** ADR-004 (deterministic geoid; recipe frozen)
 - **Implemented by:** migration `0005_support_point_geometries`, `schemas/place.SupportedGeometry`,
   `models/place` CHECK constraints, `repositories/place_repo._SUPPORTED_GEOM_TYPES`

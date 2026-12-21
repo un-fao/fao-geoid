@@ -171,8 +171,6 @@ def test_decode_rejects_garbage_string():
 
 
 def test_decode_linestring_succeeds_at_codec_level():
-    # Lines are rejected one layer up by the schema's SupportedGeometry
-    # discriminator, uniform with a GeoJSON line.
     assert decode_geometry("LINESTRING (0 0, 1 1)")["type"] == "LineString"
 
 
