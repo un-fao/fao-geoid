@@ -4,6 +4,19 @@ All notable changes to GeoID are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.13.1] - 2026-12-21
+
+### Fixed
+- When a polygon ring visits its lowest vertex more than once, the point where
+  hashing starts is now found in linear time. The time used to grow with the
+  square of the ring length, and an anonymous request could reach it. No
+  existing geoid changes.
+
+### Added
+- Migration `0015_linear_ring_start` replaces the ring-start search in SQL. It
+  ends by recomputing the hash of every registered geometry, and rolls back if
+  any of them would change, so its run time grows with the registry.
+
 ## [0.13.0] - 2026-12-18
 
 ### Changed
