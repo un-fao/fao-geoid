@@ -117,7 +117,8 @@ httpx and shapely are optional extras, imported only when used.
 ([ADR-011](docs/adr/ADR-011-python-client.md)). A test pins its sha256, ruff skips it, and
 `.gitattributes` keeps its line endings LF. A change here can alter geoids, so only two kinds of
 edit are accepted: a speedup whose output is byte-identical, and support for a geometry type that was
-rejected until now, with every existing function and branch left textually unchanged. Such a change:
+rejected until now, which may add functions, type tags and branches but changes no existing line of
+code. Such a change:
 
 - for a speedup, first adds golden vectors for the code it replaces if none reach it, generated with
   the old code; for a new type, adds vectors for each of its rules;

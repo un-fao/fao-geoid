@@ -57,8 +57,8 @@ Two kinds of edit are allowed. Both update the pin in the same change, and both 
 regenerate without `--force` and the differential test to pass:
 
 - a speedup that keeps every byte of the output identical;
-- support for a geometry type the recipe rejected until then, if every existing function and branch
-  stays textually unchanged. LineString and MultiLineString were added this way
+- support for a geometry type the recipe rejected until then. It may add functions, type tags and
+  branches, but changes no existing line of code. LineString and MultiLineString were added this way
   ([ADR-013](ADR-013-line-geometries.md)).
 
 ### 5. The package API

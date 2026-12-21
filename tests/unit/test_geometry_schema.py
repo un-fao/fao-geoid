@@ -1,7 +1,7 @@
 """Unit tests for ingest validation (RFC 7946 + lon/lat bounds + supported types).
 
-Supported geometry types: Point, MultiPoint, Polygon, MultiPolygon. Lines and
-GeometryCollection are rejected at the schema boundary (422).
+Supported geometry types: Point, LineString, Polygon and their Multi forms.
+GeometryCollection is rejected at the schema boundary (422).
 """
 
 from __future__ import annotations
