@@ -2,19 +2,22 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 
 from asyncpg.exceptions import TooManyConnectionsError
 from fastapi import Depends, FastAPI
 from fastapi.routing import APIRoute
-from sqlalchemy.exc import InterfaceError, OperationalError
+from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 
 from geoid import __version__
 from geoid.api import grants, health, manage, ogc, places
-from geoid.api.errors import register_exception_handlers
+from geoid.api.errors import DB_CAPACITY_RETRY_AFTER_S, register_exception_handlers
 from geoid.config import Settings, get_settings
-from geoid.db import dispose_engine, get_sessionmaker
+from geoid.db import dispose_engine, get_sessionmaker, give_up_after
+from geoid.repositories._pg_errors import CONNECT_ERRORS, driver_message, is_db_unavailable
 from geoid.services.bootstrap import ensure_public_collection
 
 logger = logging.getLogger("geoid")
@@ -67,21 +70,69 @@ async def _prefetch_jwks() -> None:
         logger.warning("JWKS prefetch skipped: %s", exc)
 
 
+# The server-side timeouts do not help when a connection goes silent.
+_BOOTSTRAP_WAIT_S = 10.0
+_SHUTDOWN_WAIT_S = 2.0
+
+
+async def _bootstrap(settings: Settings) -> bool:
+    """Ensure the public collection; False when the database is not ready or full."""
+    try:
+        async with get_sessionmaker()() as session:
+            await ensure_public_collection(session, settings)
+            await session.commit()
+    except (
+        DBAPIError,
+        PoolTimeoutError,
+        TooManyConnectionsError,
+        *CONNECT_ERRORS,
+        OSError,
+    ) as exc:
+        # Tolerate only a not-ready or full DB; let programming errors propagate.
+        if isinstance(exc, DBAPIError) and not is_db_unavailable(exc):
+            raise
+        logger.warning("bootstrap skipped (DB not ready?): %s", driver_message(exc))
+        return False
+    logger.info("bootstrap: ensured public collection %r", settings.public_collection)
+    return True
+
+
+async def _try_bootstrap(settings: Settings) -> bool:
+    try:
+        return await give_up_after(_BOOTSTRAP_WAIT_S, _bootstrap(settings))
+    except TimeoutError as exc:
+        logger.warning("bootstrap skipped: %s", exc)
+        return False
+
+
+async def _retry_bootstrap(settings: Settings) -> None:
+    """Without the public collection, every public upload would answer 404."""
+    is_done = False
+    while not is_done:
+        await asyncio.sleep(DB_CAPACITY_RETRY_AFTER_S)
+        try:
+            is_done = await _try_bootstrap(settings)
+        except Exception:
+            logger.exception("bootstrap failed")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = get_settings()
-    sessionmaker = get_sessionmaker()
+    retry = None
+    if not await _try_bootstrap(settings):
+        retry = asyncio.create_task(_retry_bootstrap(settings))
     try:
-        async with sessionmaker() as session:
-            await ensure_public_collection(session, settings)
-            await session.commit()
-        logger.info("bootstrap: ensured public collection %r", settings.public_collection)
-    except (OperationalError, InterfaceError, TooManyConnectionsError, OSError) as exc:
-        # Tolerate only a not-ready or full DB; let programming errors propagate.
-        logger.warning("bootstrap skipped (DB not ready?): %s", exc)
-    await _prefetch_jwks()
-    yield
-    await dispose_engine()
+        await _prefetch_jwks()
+        yield
+    finally:
+        if retry is not None:
+            retry.cancel()
+            await asyncio.wait([retry], timeout=_SHUTDOWN_WAIT_S)
+        try:
+            await give_up_after(_SHUTDOWN_WAIT_S, dispose_engine())
+        except TimeoutError as exc:
+            logger.warning("shutdown: connections not closed: %s", exc)
 
 
 def _swagger_oauth2(settings: Settings) -> tuple[list, dict | None]:

@@ -17,6 +17,8 @@ Constraint→HTTP mapping (DB is the source of truth; switch on constraint_name)
     external_id too long for its index      -> 422 (54000; classified by the service)
     connection slots exhausted (53300)      -> 503 + Retry-After
     connection pool checkout timeout        -> 503 + Retry-After
+    server starting, stopping or refusing   -> 503 + Retry-After
+    connection lost, deadlock (40P01)       -> 503 + Retry-After
 """
 
 from __future__ import annotations
@@ -42,9 +44,12 @@ from geoid.models import (
     UQ_PLACE_EXTERNAL_ID,
 )
 from geoid.repositories._pg_errors import (
+    CONNECT_ERRORS,
     SQLSTATE_CHARACTER_NOT_IN_REPERTOIRE,
     SQLSTATE_CHECK_VIOLATION,
     SQLSTATE_RESTRICT_VIOLATION,
+    driver_message,
+    is_transient,
     is_unencodable_text,
     pg_fields,
     sqlstate_of,
@@ -77,7 +82,13 @@ def _error(status_code: int, message: str, **extra: object) -> JSONResponse:
     )
 
 
-def _retry_later() -> JSONResponse:
+def _retry_later(request: Request, problem: str, exc: Exception) -> JSONResponse:
+    """Log a passing database problem on one line and answer 503 + Retry-After.
+
+    The line names the route, not the path, which can hold an email or an external id.
+    """
+    route = getattr(request.scope.get("route"), "path", "(no route)")
+    logger.error("%s on %s %s: %s", problem, request.method, route, driver_message(exc))
     response = _error(
         status.HTTP_503_SERVICE_UNAVAILABLE,
         "database temporarily unavailable; retry shortly",
@@ -243,28 +254,29 @@ def register_exception_handlers(app: FastAPI) -> None:
         # unwrapped, so it never reaches the DBAPIError handler below. Transient
         # capacity, not a server bug: one log line, no traceback, and the driver
         # message stays out of the body.
-        logger.error(
-            "database connection limit reached (53300) on %s %s: %s",
-            request.method,
-            request.url.path,
-            exc,
-        )
-        return _retry_later()
+        return _retry_later(request, "database connection limit reached (53300)", exc)
 
     @app.exception_handler(PoolTimeoutError)
     async def _pool_timeout(request: Request, exc: PoolTimeoutError) -> JSONResponse:
         # Every pooled connection stayed checked out for pool_timeout. Same
         # transient condition as 53300; the pool size/overflow detail stays in the log.
-        logger.error(
-            "database connection pool exhausted on %s %s: %s",
-            request.method,
-            request.url.path,
-            exc,
-        )
-        return _retry_later()
+        return _retry_later(request, "database connection pool exhausted", exc)
+
+    async def _cannot_connect(request: Request, exc: Exception) -> JSONResponse:
+        return _retry_later(request, f"database connection failed ({type(exc).__name__})", exc)
+
+    # Raised while connecting, so unwrapped like 53300. db.py raises every network failure
+    # as ConnectionError; the only other socket a request opens is the JWKS fetch, and
+    # the auth layer handles its errors.
+    for connect_error in (*CONNECT_ERRORS, ConnectionError):
+        app.add_exception_handler(connect_error, _cannot_connect)
 
     @app.exception_handler(DBAPIError)
-    async def _dbapi(_: Request, exc: DBAPIError) -> JSONResponse:
+    async def _dbapi(request: Request, exc: DBAPIError) -> JSONResponse:
+        if is_transient(exc):
+            return _retry_later(
+                request, f"database transaction lost (sqlstate {sqlstate_of(exc)})", exc
+            )
         # Registered on the BASE class so the mapping is dialect-independent
         # (asyncpg wraps 22021 as its own DataError flavour); an IntegrityError
         # still lands on its more-specific handler above via Starlette's

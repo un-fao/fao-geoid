@@ -8,7 +8,13 @@ inversion the per-feature bulk classification would otherwise create.
 
 from __future__ import annotations
 
-from sqlalchemy.exc import DBAPIError, IntegrityError
+from asyncpg.exceptions import (
+    AdminShutdownError,
+    CannotConnectNowError,
+    CrashShutdownError,
+    PostgresConnectionError,
+)
+from sqlalchemy.exc import DBAPIError, IntegrityError, InterfaceError, OperationalError
 
 from geoid.models import UQ_PLACE_EXTERNAL_ID
 
@@ -93,3 +99,35 @@ def pg_fields(exc: IntegrityError) -> tuple[str | None, str | None]:
     constraint = getattr(cause, "constraint_name", None) or getattr(orig, "constraint_name", None)
     sqlstate = getattr(orig, "sqlstate", None) or getattr(cause, "sqlstate", None)
     return constraint, sqlstate
+
+
+# The server is shutting down or starting up, or it chose this transaction to end a
+# deadlock. Nothing is wrong with the request, and the same request can succeed later.
+_TRANSIENT_SQLSTATES = frozenset({"40P01", "57P01", "57P02", "57P03"})
+# The same while connecting, where SQLAlchemy passes the driver's errors on unwrapped.
+CONNECT_ERRORS = (
+    CannotConnectNowError,
+    AdminShutdownError,
+    CrashShutdownError,
+    PostgresConnectionError,
+)
+
+
+def is_transient(exc: DBAPIError) -> bool:
+    """True if the statement failed only because of the database's momentary state."""
+    sqlstate = sqlstate_of(exc) or ""
+    return (
+        exc.connection_invalidated
+        or sqlstate in _TRANSIENT_SQLSTATES
+        or sqlstate.startswith("08")  # lost while connecting, before SQLAlchemy can tell
+    )
+
+
+def is_db_unavailable(exc: DBAPIError) -> bool:
+    """True if the database could not serve the statement, whatever the statement was."""
+    return isinstance(exc, (OperationalError, InterfaceError)) or is_transient(exc)
+
+
+def driver_message(exc: Exception) -> str:
+    """The driver's own message on one line, without the SQL that ``str(exc)`` adds."""
+    return " ".join(str(getattr(exc, "orig", None) or exc).split())
