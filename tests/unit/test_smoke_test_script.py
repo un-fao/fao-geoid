@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import sys
 from pathlib import Path
 
@@ -80,6 +81,11 @@ def test_bulk_alias_parity_requires_identical_status_bytes_and_media_type():
     with pytest.raises(smoke_test.CheckFailed, match="status diverged"):
         smoke_test._validate_bulk_alias_parity(first, other_status)
 
+    other_type = _response(raw, status=200)
+    other_type.headers["content-type"] = "text/plain"
+    with pytest.raises(smoke_test.CheckFailed, match="content-type diverged"):
+        smoke_test._validate_bulk_alias_parity(first, other_type)
+
 
 def test_single_mint_validation_requires_raw_body_and_matching_location():
     raw = b'{"geoid":"abc","uri":"https://example.test/geoid/abc","external_id":null}'
@@ -116,6 +122,31 @@ def test_bulk_mint_validation_requires_one_accepted_matching_geoid():
     )
     with pytest.raises(smoke_test.CheckFailed, match="bulk sentinel geoid diverged"):
         smoke_test._validate_bulk_mint(wrong_geoid, "abc")
+
+
+@pytest.mark.parametrize(
+    ("change", "status", "message"),
+    [
+        ({}, 500, "→ 500"),
+        (
+            {"summary": {"received": 2, "accepted": 1, "rejected": 1}},
+            200,
+            "one accepted/no rejects",
+        ),
+        ({"accepted": [{"geoid": "abc"}, {"geoid": "abc"}]}, 200, "exactly one accepted row"),
+        ({"rejected": [{"index": 1}]}, 200, "unexpectedly rejected rows"),
+    ],
+    ids=["status", "summary", "two_rows", "rejected_rows"],
+)
+def test_bulk_mint_validation_rejects_any_other_report(change, status, message):
+    report = {
+        "summary": {"received": 1, "accepted": 1, "rejected": 0},
+        "accepted": [{"index": 0, "geoid": "abc"}],
+        "rejected": [],
+    }
+    resp = _response(json.dumps(report | change).encode(), status=status, path="/items/bulk")
+    with pytest.raises(smoke_test.CheckFailed, match=message):
+        smoke_test._validate_bulk_mint(resp, "abc")
 
 
 def _resolve_response(

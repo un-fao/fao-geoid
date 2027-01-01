@@ -154,12 +154,13 @@ async def test_unverified_email_grant_is_not_honored(
     assert resp.status_code == 403
 
 
+@pytest.mark.parametrize("email_verified", [None, True], ids=["no_claims", "verified_only"])
 async def test_token_without_email_claim_gets_no_grant(
-    oidc_client, make_token, bearer, unit_square_ccw
+    oidc_client, make_token, bearer, unit_square_ccw, email_verified
 ):
     await _create(oidc_client, "noemail")
     await _grant(oidc_client, "noemail", "ed@x.org", "editor")
-    no_email = bearer(make_token(sub="kc-ed"))  # no email/email_verified claims at all
+    no_email = bearer(make_token(sub="kc-ed", email_verified=email_verified))
     resp = await oidc_client.post(
         "/collections/noemail/items", headers=no_email, json=unit_square_ccw
     )

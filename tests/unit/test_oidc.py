@@ -106,6 +106,16 @@ def test_wrong_algorithm_is_rejected(_keypair, settings):
         decode_and_validate(token, settings, _fake_jwks(public_key))
 
 
+def test_es256_token_matching_its_published_key_is_rejected(settings):
+    # The signature is genuine and the key is in the JWKS: only the RS256 pin refuses it.
+    private_key = ec.generate_private_key(ec.SECP256R1())
+    jwk = jwt.PyJWK(ECAlgorithm.to_jwk(private_key.public_key(), as_dict=True), algorithm="ES256")
+    jwks = SimpleNamespace(get_signing_key_from_jwt=lambda _token: jwk)
+    token = _encode(private_key, _claims(), algorithm="ES256")
+    with pytest.raises(jwt.InvalidAlgorithmError):
+        decode_and_validate(token, settings, jwks)
+
+
 def test_missing_required_sub_is_rejected(_keypair, settings):
     private_key, public_key = _keypair
     claims = _claims()

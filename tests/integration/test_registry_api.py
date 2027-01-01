@@ -404,7 +404,5 @@ async def test_bulk_nul_byte_aborts_batch_and_persists_nothing(
     assert resp.status_code == 422
     assert resp.json()["message"] == "invalid characters in input (NUL)"
 
-    # The aborted batch persisted nothing — pinned by the good feature minting a
-    # geoid that no earlier row can have claimed.
-    solo = await client.post("/collections/public/items", json=unit_square_ccw)
-    assert solo.status_code == 201
+    resolved = await client.get(f"/{mint(unit_square_ccw)}")
+    assert resolved.status_code == 404

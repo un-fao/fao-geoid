@@ -187,9 +187,9 @@ async def _assert_python_and_sql_agree(session, geometries: list[dict], seed: in
             assert sql_uuid == geoid_v2(geometry) == geoid_from_geom_hash(bytes(sql_hash)), where
 
 
-async def test_python_and_sql_agree_byte_for_byte(session):
+async def test_python_and_sql_agree_byte_for_byte(read_only_session):
     hashable, _ = _corpus()
-    await _assert_python_and_sql_agree(session, hashable, SEED)
+    await _assert_python_and_sql_agree(read_only_session, hashable, SEED)
 
 
 PERIODIC_SEED = 20_261_221
@@ -213,13 +213,13 @@ def _periodic_ring(rng: random.Random) -> list[list[float]]:
     return [*ring, list(ring[0])]
 
 
-async def test_python_and_sql_agree_on_periodic_rings(session):
+async def test_python_and_sql_agree_on_periodic_rings(read_only_session):
     rng = random.Random(PERIODIC_SEED)
     rings = [{"type": "Polygon", "coordinates": [_periodic_ring(rng)]} for _ in range(300)]
-    await _assert_python_and_sql_agree(session, rings, PERIODIC_SEED)
+    await _assert_python_and_sql_agree(read_only_session, rings, PERIODIC_SEED)
 
 
-async def test_a_long_periodic_ring_hashes_in_linear_time(session):
+async def test_a_long_periodic_ring_hashes_in_linear_time(read_only_session):
     # Every third vertex ties for the start. Comparing all ties is quadratic: at this
     # size it would hit the 30 s statement timeout.
     lap = [[0, 0], [1, 0], [0, 1]]
@@ -228,7 +228,7 @@ async def test_a_long_periodic_ring_hashes_in_linear_time(session):
     expected = hashlib.sha256(canonical_bytes(geometry)).digest()
 
     started = time.perf_counter()
-    digest = await session.scalar(_DEFAULT_SQL, {"g": json.dumps(geometry)})
+    digest = await read_only_session.scalar(_DEFAULT_SQL, {"g": json.dumps(geometry)})
     elapsed = time.perf_counter() - started
 
     assert bytes(digest) == expected
@@ -236,13 +236,13 @@ async def test_a_long_periodic_ring_hashes_in_linear_time(session):
     assert elapsed < 20
 
 
-async def test_sql_rejects_what_python_rejects_as_degenerate(session):
+async def test_sql_rejects_what_python_rejects_as_degenerate(read_only_session):
     _, degenerate = _corpus()
     for geometry in degenerate[:50]:
         with pytest.raises(DBAPIError) as info:
-            await session.execute(_SINGLE_SQL, {"g": json.dumps(geometry)})
+            await read_only_session.execute(_SINGLE_SQL, {"g": json.dumps(geometry)})
         assert sqlstate_of(info.value) == SQLSTATE_DEGENERATE_GEOMETRY, json.dumps(geometry)
-        await session.rollback()
+        await read_only_session.rollback()
 
 
 LINE_SEED = 20_261_222
@@ -286,22 +286,22 @@ def _line_corpus() -> tuple[list[dict], list[dict]]:
     return hashable, degenerate
 
 
-async def test_python_and_sql_agree_on_lines(session):
+async def test_python_and_sql_agree_on_lines(read_only_session):
     hashable, _ = _line_corpus()
     assert len(hashable) > 550
-    await _assert_python_and_sql_agree(session, hashable, LINE_SEED)
+    await _assert_python_and_sql_agree(read_only_session, hashable, LINE_SEED)
 
 
-async def test_sql_rejects_the_lines_python_rejects(session):
+async def test_sql_rejects_the_lines_python_rejects(read_only_session):
     _, degenerate = _line_corpus()
     assert degenerate
     good, dot = [[0, 0], [1, 1]], [[5, 5], [5, 5]]
     degenerate.append({"type": "MultiLineString", "coordinates": [good, dot]})
     for geometry in degenerate:
         with pytest.raises(DBAPIError) as info:
-            await session.execute(_SINGLE_SQL, {"g": json.dumps(geometry)})
+            await read_only_session.execute(_SINGLE_SQL, {"g": json.dumps(geometry)})
         assert sqlstate_of(info.value) == SQLSTATE_DEGENERATE_GEOMETRY, json.dumps(geometry)
-        await session.rollback()
+        await read_only_session.rollback()
 
 
 @pytest.mark.parametrize(
@@ -318,10 +318,10 @@ async def test_sql_rejects_the_lines_python_rejects(session):
     ],
     ids=["long_periodic_closed_line", "many_members"],
 )
-async def test_large_lines_hash_well_inside_the_statement_timeout(session, geometry):
+async def test_large_lines_hash_well_inside_the_statement_timeout(read_only_session, geometry):
     expected = hashlib.sha256(canonical_bytes(geometry)).digest()
     started = time.perf_counter()
-    digest = await session.scalar(_DEFAULT_SQL, {"g": json.dumps(geometry)})
+    digest = await read_only_session.scalar(_DEFAULT_SQL, {"g": json.dumps(geometry)})
     elapsed = time.perf_counter() - started
     assert bytes(digest) == expected
     print(f"\n{geometry['type']}: {elapsed:.1f}s in SQL")

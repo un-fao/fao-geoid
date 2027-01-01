@@ -18,6 +18,7 @@ from geoid.domain.geometry_format import (
     encode_geometry,
     negotiate_format,
 )
+from geoid.domain.geometry_identity import geom_hash_v2
 
 pytestmark = pytest.mark.unit
 
@@ -210,6 +211,12 @@ def test_wkt_round_trip_is_stable():
     once = decode_geometry(_WKT_POLYGON)
     again = decode_geometry(encode_geometry(once, GeometryFormat.WKT))
     assert once == again
+
+
+def test_wkt_keeps_every_digit_the_identity_uses():
+    point = {"type": "Point", "coordinates": [10.1234567, -20.7654321]}
+    again = decode_geometry(encode_geometry(point, GeometryFormat.WKT))
+    assert geom_hash_v2(again) == geom_hash_v2(point)
 
 
 # --- negotiate_format precedence matrix --------------------------------------
