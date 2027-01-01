@@ -20,12 +20,22 @@ from geoid.models import Collection
 
 
 async def get_by_slug(
-    session: AsyncSession, slug: str, *, catalog_id: uuid.UUID | None = None
+    session: AsyncSession,
+    slug: str,
+    *,
+    catalog_id: uuid.UUID | None = None,
+    lock: bool = False,
 ) -> Collection | None:
+    """Load a collection by slug; ``lock`` makes other locking callers wait for this
+    transaction. FOR NO KEY UPDATE, because a plain FOR UPDATE would also wait for
+    every running upload (each insert holds a key-share lock through its foreign key).
+    """
     stmt = select(Collection).where(Collection.slug == slug)
     if catalog_id is not None:
         stmt = stmt.where(Collection.catalog_id == catalog_id)
     stmt = stmt.order_by(Collection.slug.asc()).limit(1)
+    if lock:
+        stmt = stmt.with_for_update(key_share=True)
     return (await session.execute(stmt)).scalar_one_or_none()
 
 

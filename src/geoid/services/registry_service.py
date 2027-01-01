@@ -96,10 +96,14 @@ async def _authorize_write(
     public_write). Anonymous denial keeps its own 401-paired error; an authenticated
     non-grantee facing a non-writable collection gets the 403 write error.
     """
-    grant = await authz_service.load_caller_grant(
+    grant, is_new_claim = await authz_service.load_caller_grant(
         session, principal, collection.id, collection.slug
     )
     if authz_service.can_write(principal, collection, grant):
+        if is_new_claim:
+            # Release the grant row now. Held through a long batch, it would block the
+            # revoke of this grant, and with it every grant change on the collection.
+            await session.commit()
         return
     if principal.is_anonymous:
         raise AnonymousWriteForbiddenError(collection.slug)
@@ -167,7 +171,11 @@ async def create_place(
             raise GeometryInvalidError(reason) from exc
         if not _lost_registry_race(exc):
             raise  # 23505 (external_id / place-pk duplicate) → mapped to 409 by api/errors.py
+        # The retry runs in a new transaction, so authorize it as one: the grant can have
+        # changed since the first attempt.
         await session.rollback()
+        await session.refresh(collection)
+        await _authorize_write(session, principal, collection)
         result = await place_repo.insert_place(session, **insert_kwargs)
     except (OperationalError, InterfaceError):
         raise  # genuine infra failure — never mask as a 422
