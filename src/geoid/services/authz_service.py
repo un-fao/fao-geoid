@@ -6,9 +6,9 @@ bypasses every per-collection check; then the grant ladder
 for callers with no grant. ``public_read`` is inert and retained only for
 database/schema alignment.
 
-:func:`load_caller_grant` is the single grant lookup — it returns ``None`` (no
+:func:`load_caller_grant` is the single grant lookup — it finds none (no
 query needed) for sysadmin / anonymous / unverified-email callers, who never carry
-a per-collection grant, and otherwise the caller's grant (backfilling the Keycloak
+a per-collection grant, and otherwise the caller's grant (recording the Keycloak
 ``sub`` on first authorized access). The ``can_*`` predicates are pure.
 """
 
@@ -32,41 +32,50 @@ async def load_caller_grant(
     principal: Principal,
     collection_id: uuid.UUID,
     collection_slug: str,
-) -> CollectionGrant | None:
-    """The ONE per-collection grant DB touch.
+) -> tuple[CollectionGrant | None, bool]:
+    """The ONE per-collection grant DB touch: ``(grant, is_new_claim)``.
 
     Takes the collection facts as scalars (``collection_slug`` is log-only) so
     callers holding a read-path row or an ``InsertResult`` never refetch the
     Collection just to look up a grant.
 
-    Returns ``None`` without querying for the sysadmin tier, anonymous callers, and
+    The grant is ``None`` without querying for the sysadmin tier, anonymous callers, and
     callers whose email is absent or unverified (grants are keyed by verified email).
     Otherwise the caller's grant on this collection — and if that grant's
-    ``principal_subject`` was null, the Keycloak ``sub`` is backfilled now (records
-    the subject on first authorized access). A grant whose recorded ``sub`` differs
+    ``principal_subject`` was null, the caller claims it now (records the Keycloak
+    ``sub`` on first authorized access). A grant whose recorded ``sub`` differs
     from the caller's is NOT honored (deny + WARNING log): a reused/reassigned email
-    with a new Keycloak identity must not silently inherit the grant.
+    with a new Keycloak identity must not silently inherit the grant, and neither may
+    the loser of two first uses at the same moment.
+
+    ``is_new_claim`` is True if this call claimed the grant: its row then stays locked
+    until the transaction ends.
     """
     if principal.is_admin or principal.is_anonymous:
-        return None
+        return None, False
     if not principal.email_verified or not principal.email:
-        return None
+        return None, False
+    is_new_claim = False
     grant = await grant_repo.get_grant(session, collection_id, principal.email)
+    while grant is not None and grant.principal_subject is None:
+        # A claim that finds no row means the grant was claimed, revoked or re-created
+        # since it was read, so judge the one that is there now.
+        claimed = await grant_repo.claim_grant(session, grant.id, principal.subject)
+        is_new_claim = claimed is not None
+        grant = claimed or await grant_repo.get_grant(
+            session, collection_id, principal.email, refresh=True
+        )
     if grant is None:
-        return None
-    if grant.principal_subject is not None and grant.principal_subject != principal.subject:
+        return None, False
+    if grant.principal_subject != principal.subject:
         logger.warning(
             "grant subject mismatch for %s on collection %s: stored sub differs from "
             "caller sub — grant not honored (email reuse or IdP identity change?)",
             principal.email,
             collection_slug,
         )
-        return None
-    if grant.principal_subject is None and principal.subject:
-        await grant_repo.backfill_subject(
-            session, collection_id, principal.email, principal.subject
-        )
-    return grant
+        return None, False
+    return grant, is_new_claim
 
 
 def can_write(principal: Principal, collection: Collection, grant: CollectionGrant | None) -> bool:

@@ -33,7 +33,7 @@ router = APIRouter(tags=["collections"])
 
 
 async def _require_manageable(
-    session: AsyncSession, collection_id: str, principal: Principal
+    session: AsyncSession, collection_id: str, principal: Principal, *, lock: bool = False
 ) -> Collection:
     """Load a collection and assert the caller is its owner (or sysadmin).
 
@@ -41,6 +41,9 @@ async def _require_manageable(
     forbidden before you've authenticated); then 404 if the collection does not
     exist; then 403 (``CollectionForbiddenError``) if the caller is not
     owner/sysadmin — management ops surface forbidden, not the read-path's hide-existence.
+
+    Routes that change grants pass ``lock``, so that the caller's own grant and the
+    last-owner guard are checked against grants no other change can touch until commit.
     """
     if principal.is_anonymous:
         raise HTTPException(
@@ -48,10 +51,10 @@ async def _require_manageable(
             detail="Authentication required",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    collection = await collection_repo.get_by_slug(session, collection_id)
+    collection = await collection_repo.get_by_slug(session, collection_id, lock=lock)
     if collection is None:
         raise CollectionNotFoundError(collection_id)
-    grant = await authz_service.load_caller_grant(
+    grant, _ = await authz_service.load_caller_grant(
         session, principal, collection.id, collection.slug
     )
     if not authz_service.can_manage(principal, collection, grant):
@@ -79,7 +82,7 @@ async def create_grant(
     principal: Principal = Depends(require_principal),
     session: AsyncSession = Depends(get_session, scope="function"),
 ) -> GrantOut:
-    collection = await _require_manageable(session, collection_id, principal)
+    collection = await _require_manageable(session, collection_id, principal, lock=True)
     # 401→404→403 precedence is _require_manageable's; only then the owner-role
     # gate, so a non-owner probing with role=owner still sees the manage 403.
     if body.role == Role.OWNER.value and not principal.is_admin:
@@ -130,7 +133,7 @@ async def delete_grant(
     principal: Principal = Depends(require_principal),
     session: AsyncSession = Depends(get_session, scope="function"),
 ) -> Response:
-    collection = await _require_manageable(session, collection_id, principal)
+    collection = await _require_manageable(session, collection_id, principal, lock=True)
     existing = await grant_repo.get_grant(session, collection.id, email)
     if existing is None:
         raise GrantNotFoundError(collection_id, email)

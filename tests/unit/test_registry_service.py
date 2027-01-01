@@ -78,13 +78,16 @@ class _FakeDriverError(Exception):
 
 
 class _FakeSession:
-    """Just enough session for the error paths: rollback + SAVEPOINT context."""
+    """Just enough session for the error paths: rollback, refresh + SAVEPOINT context."""
 
     def __init__(self) -> None:
         self.rolled_back = False
 
     async def rollback(self) -> None:
         self.rolled_back = True
+
+    async def refresh(self, instance) -> None:
+        pass
 
     def begin_nested(self):
         class _Nested:

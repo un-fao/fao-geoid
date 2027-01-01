@@ -3,8 +3,8 @@
 Grants are keyed by a NORMALISED email (``strip().lower()``) so case/whitespace
 variants of the same address collapse onto one row. ``collection_grant`` is mutable:
 ``upsert_grant`` updates the role on conflict, ``delete_grant`` revokes, and
-``backfill_subject`` records the Keycloak ``sub`` the first time a grantee with a
-null subject is authorized.
+``claim_grant`` records the Keycloak ``sub`` the first time a grantee with a null
+subject is authorized.
 """
 
 from __future__ import annotations
@@ -26,15 +26,20 @@ def _norm(email: str) -> str:
 
 
 async def get_grant(
-    session: AsyncSession, collection_id: uuid.UUID, email: str
+    session: AsyncSession, collection_id: uuid.UUID, email: str, *, refresh: bool = False
 ) -> CollectionGrant | None:
-    """The caller's user grant on a collection (by normalised email), or None."""
+    """The caller's user grant on a collection (by normalised email), or None.
+
+    ``refresh`` re-reads a grant this session has already loaded; without it the
+    identity map returns the old copy.
+    """
     stmt = select(CollectionGrant).where(
         CollectionGrant.collection_id == collection_id,
         CollectionGrant.principal_type == _USER,
         CollectionGrant.principal_email == _norm(email),
     )
-    return (await session.execute(stmt)).scalar_one_or_none()
+    options = {"populate_existing": refresh}
+    return (await session.execute(stmt, execution_options=options)).scalar_one_or_none()
 
 
 async def list_grants(session: AsyncSession, collection_id: uuid.UUID) -> list[CollectionGrant]:
@@ -57,7 +62,7 @@ async def upsert_grant(
     """Create or update a user grant (ON CONFLICT → update role/granted_by).
 
     ``principal_subject`` is never written here — it starts null and is recorded
-    by :func:`backfill_subject` on the grantee's first authorized access.
+    by :func:`claim_grant` on the grantee's first authorized access.
     """
     stmt = (
         pg_insert(CollectionGrant)
@@ -105,22 +110,20 @@ async def delete_grant(session: AsyncSession, collection_id: uuid.UUID, email: s
     return bool(result.rowcount)
 
 
-async def backfill_subject(
-    session: AsyncSession, collection_id: uuid.UUID, email: str, subject: str
-) -> None:
+async def claim_grant(
+    session: AsyncSession, grant_id: uuid.UUID, subject: str
+) -> CollectionGrant | None:
     """Record the Keycloak ``sub`` on a grant whose subject is still null.
 
-    Guarded ``principal_subject IS NULL`` so a known subject is never overwritten
-    (and concurrent backfills are idempotent).
+    Returns the grant as it is now, which can differ from the copy read earlier, or
+    None if another request claimed it or it was revoked. The caller must then not
+    rely on that copy. Concurrent claims wait for each other, so one of them wins.
     """
     stmt = (
         update(CollectionGrant)
-        .where(
-            CollectionGrant.collection_id == collection_id,
-            CollectionGrant.principal_type == _USER,
-            CollectionGrant.principal_email == _norm(email),
-            CollectionGrant.principal_subject.is_(None),
-        )
+        .where(CollectionGrant.id == grant_id, CollectionGrant.principal_subject.is_(None))
         .values(principal_subject=subject)
+        .returning(CollectionGrant)
     )
-    await session.execute(stmt)
+    options = {"populate_existing": True}
+    return (await session.execute(stmt, execution_options=options)).scalar_one_or_none()

@@ -398,7 +398,7 @@ async def resolve_by_external_id(
     created_by = _created_by(row)
     full = authz_service.can_see_metadata(principal, created_by, None)
     if not full and not principal.is_anonymous:
-        grant = await authz_service.load_caller_grant(
+        grant, _ = await authz_service.load_caller_grant(
             session, principal, collection.id, collection.slug
         )
         full = authz_service.can_see_metadata(principal, created_by, grant)
