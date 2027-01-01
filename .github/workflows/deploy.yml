@@ -12,7 +12,9 @@ on:
       - "packages/**"  # the server runs the fao-geoid identity code
       - "migrations/**"
       - "scripts/**"   # baked into the image; the canary + smoke jobs run from it
+      - "alembic.ini"  # baked into the image; the migrate job reads it
       - "Dockerfile"
+      - ".dockerignore"
       - "cloudbuild.yaml"
       - "pyproject.toml"
       - "uv.lock"
@@ -24,9 +26,10 @@ on:
   workflow_dispatch:
 
 # Never cancel a deploy mid-flight (a half-applied migration + old revision is worse
-# than a queued run); serialize instead.
+# than a queued run); serialize instead. One group per target, because every release has
+# its own tag ref.
 concurrency:
-  group: deploy-${{ github.ref }}
+  group: deploy-${{ github.event_name == 'release' && 'production' || 'review' }}
   cancel-in-progress: false
 
 permissions:
@@ -176,8 +179,16 @@ jobs:
 
       # Idempotent `alembic upgrade head`, blocking: --wait fails the step (and the
       # deploy) if the migration job exits non-zero. --max-retries 0 = no silent retry.
+      # On an empty database migration 0012 creates the public collection under this name
+      # and cannot be repeated, so a name the service would refuse (config.py) stops here.
       - name: Run migrations (Cloud Run Job)
+        env:
+          PUBLIC_COLLECTION: ${{ vars.GEOID_PUBLIC_COLLECTION }}
         run: |
+          if [[ ! "$PUBLIC_COLLECTION" =~ ^[a-z0-9][a-z0-9_-]{0,127}$ ]]; then
+            echo "::error::GEOID_PUBLIC_COLLECTION is missing or not a valid collection id"
+            exit 1
+          fi
           gcloud run jobs deploy "${SERVICE}-upgrade-head" \
             --image "$IMAGE" \
             --region "$REGION" \
@@ -188,7 +199,7 @@ jobs:
             --subnet "${{ vars.VPC_SUBNET }}" \
             --vpc-egress private-ranges-only \
             --set-secrets GEOID_DATABASE_URL=geoid-database-url:latest \
-            --set-env-vars GEOID_ENVIRONMENT="$TARGET_ENV" \
+            --set-env-vars GEOID_PUBLIC_COLLECTION="$PUBLIC_COLLECTION" \
             --command geoid --args migrate \
             --max-retries 0
           gcloud run jobs execute "${SERVICE}-upgrade-head" \
