@@ -238,7 +238,9 @@ every one. The ones that matter for a deployment:
 ## Deployment
 
 One image, two entrypoints: `geoid migrate` (apply schema migrations) and `geoid web` (serve).
-Run migrate to completion before starting web. Behind a reverse proxy, set `GEOID_ROOT_PATH` to
+Run migrate to completion before starting web. Both read a `.env` in the current folder; if
+there is none, migrate reads the one next to `alembic.ini`. Environment variables win over either
+file. Behind a reverse proxy, set `GEOID_ROOT_PATH` to
 the mounted prefix and have the proxy strip it before forwarding.
 
 Sizing: bulk minting is synchronous, capped by `GEOID_BULK_MAX_FEATURES` (default 1,000). Raise it

@@ -37,11 +37,12 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
+
+from _dsn import checked_psycopg_dsn
 
 from geoid.domain.geometry_format import decode_geometry
 from geoid.domain.geometry_identity import RECIPE_VERSION, DegenerateGeometryError, geom_hash_v2
@@ -623,16 +624,31 @@ def generate_fixture() -> dict:
 
 
 def refuse_silent_regeneration(fixture: dict, out: Path, *, force: bool) -> None:
-    """Refuse to overwrite a committed fixture whose digests differ (recipe-version
-    event) unless ``--force``. A missing or same-digest fixture writes freely."""
+    """Refuse to overwrite a committed fixture that cannot be read, lost a vector, or
+    has different digests (recipe-version event) unless ``--force``. A missing file or
+    one that only gains vectors writes freely."""
     if force or not out.exists():
         return
     try:
         committed = json.loads(out.read_text())
-    except (OSError, json.JSONDecodeError):
-        return  # unreadable/corrupt committed file — overwriting it is the fix
-    pinned = {v["name"]: v.get("sha256") for v in committed.get("vectors", [])}
+        vectors = committed["vectors"]
+        if committed["recipe_version"] != RECIPE_VERSION or not isinstance(vectors, list):
+            raise ValueError("it has another recipe version or no list of vectors")
+        pinned = {v["name"]: v.get("sha256") for v in vectors}
+        if len(pinned) != len(vectors):
+            raise ValueError("two vectors have the same name")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise StepError(
+            f"cannot read the committed fixture {out} ({exc!r}) — restore it first; "
+            "pass --force only to replace it unchecked."
+        ) from exc
     fresh = {v["name"]: v.get("sha256") for v in fixture["vectors"]}
+    missing = sorted(pinned.keys() - fresh.keys(), key=str)
+    if missing:
+        raise StepError(
+            f"the corpus no longer has the pinned vectors {missing} — put them back under "
+            "their names; pass --force only to drop them."
+        )
     drifted = sorted(name for name in pinned.keys() & fresh.keys() if pinned[name] != fresh[name])
     if drifted:
         raise StepError(
@@ -677,27 +693,21 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument(
         "--force",
         action="store_true",
-        help="allow --generate to overwrite a fixture whose digests differ "
-        "(a recipe-version event)",
+        help="allow --generate to overwrite a fixture that is unreadable, loses vectors "
+        "or has different digests (a recipe-version event)",
     )
     args = parser.parse_args(argv)
     if args.check == args.generate:
         raise ConfigError("pass exactly one of --check / --generate")
-    if args.check and not args.dsn:
-        args.dsn = _normalize_dsn(os.environ.get("GEOID_DATABASE_URL", ""))
-        if not args.dsn:
+    if args.check:
+        dsn = args.dsn or os.environ.get("GEOID_DATABASE_URL")
+        if not dsn:
             raise ConfigError("--check needs a database: pass --dsn or set GEOID_DATABASE_URL")
+        try:
+            args.dsn = checked_psycopg_dsn(dsn)
+        except ValueError as exc:
+            raise ConfigError(f"the database URL is not valid: {exc}") from None
     return args
-
-
-def _normalize_dsn(dsn: str) -> str:
-    """Strip a SQLAlchemy driver suffix so psycopg/libpq accepts the URL.
-
-    The deployed ``GEOID_DATABASE_URL`` is ``postgresql+asyncpg://…?host=/cloudsql/…``;
-    psycopg wants plain ``postgresql://`` (the unix-socket ``?host=`` query form
-    passes through to libpq untouched).
-    """
-    return re.sub(r"^postgresql\+\w+://", "postgresql://", dsn)
 
 
 def _psycopg_run_sql(conn) -> RunSQL:

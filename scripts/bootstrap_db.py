@@ -58,15 +58,18 @@ import argparse
 import asyncio
 import getpass
 import os
-import re
 import subprocess
 import sys
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import psycopg
+from _dsn import checked_psycopg_dsn, has_unclear_password, psycopg_dsn
 from psycopg import sql
 from sqlalchemy.engine.url import make_url
+from sqlalchemy.exc import ArgumentError, ProgrammingError
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -104,33 +107,64 @@ class BootstrapConfig:
         return make_url(self.app_url).password or ""
 
 
+def _reject_unclear_password(name: str) -> ConfigError:
+    return ConfigError(
+        f'{name} has an unescaped "@" that makes its password unclear — percent-encode the '
+        "password (@ is %40, / is %2F)"
+    )
+
+
+# Any other parameter can be a secret or a typo of one, so its value is masked.
+_SHOWN_PARAMS = frozenset({"host", "hostaddr", "port", "user", "dbname", "sslmode"})
+
+
 def _redact(dsn: str) -> str:
-    """Mask the password in a URL or key=value DSN for printing."""
+    """Render a URL or key=value DSN with its secrets masked, or nothing of a DSN that
+    does not parse, because any part of it could then be the password."""
+    hidden = "(not shown: it cannot be parsed)"
+
+    def mask(params: Mapping[str, Any]) -> dict[str, str]:
+        return {key: "***" for key in params if key not in _SHOWN_PARAMS}
+
+    if has_unclear_password(dsn):
+        return hidden
     try:
-        return make_url(dsn).render_as_string(hide_password=True)
-    except Exception:
-        return re.sub(r"(password\s*=\s*)\S+", r"\1***", dsn)
-
-
-def _psycopg_dsn(app_url: str) -> str:
-    """SQLAlchemy ``postgresql+asyncpg://`` URL → plain libpq/psycopg URL."""
-    return make_url(app_url).set(drivername="postgresql").render_as_string(hide_password=False)
+        url = make_url(dsn)
+    except (ArgumentError, ValueError):
+        try:
+            params = psycopg.conninfo.conninfo_to_dict(dsn)
+        except (psycopg.ProgrammingError, UnicodeDecodeError):
+            return hidden
+        return psycopg.conninfo.make_conninfo("", **{**params, **mask(params)})
+    return url.update_query_dict(mask(url.query)).render_as_string(hide_password=True)
 
 
 def _derive_app_url(raw_url: str, password_override: str | None) -> tuple[str, str, str]:
     """(effective async app URL, role, database) derived from GEOID_DATABASE_URL."""
+    if has_unclear_password(raw_url):
+        raise _reject_unclear_password("GEOID_DATABASE_URL")
     try:
         url = make_url(raw_url)
-    except Exception as exc:
-        raise ConfigError(f"GEOID_DATABASE_URL is not a valid SQLAlchemy URL: {exc}") from exc
+    except Exception:  # its message can quote a part of the password
+        raise ConfigError("GEOID_DATABASE_URL is not a valid SQLAlchemy URL") from None
     if url.get_backend_name() != "postgresql":
         raise ConfigError(f"GEOID_DATABASE_URL must be a postgresql URL, got {url.drivername!r}")
     if not url.username or not url.database:
         raise ConfigError("GEOID_DATABASE_URL must carry a role name and a database name")
+    # asyncpg would prefer these to the ones that this script shows and sets up.
+    if {"user", "database"} & url.query.keys() or isinstance(url.query.get("password"), tuple):
+        raise ConfigError(
+            "GEOID_DATABASE_URL must not repeat the user, database or password as parameters"
+        )
     url = url.set(drivername="postgresql+asyncpg")
-    if password_override:
-        url = url.set(password=password_override)
-    return url.render_as_string(hide_password=False), url.username, url.database
+    if password_override:  # asyncpg would prefer a ?password=
+        url = url.difference_update_query(["password"]).set(password=password_override)
+    app_url = url.render_as_string(hide_password=False)
+    try:
+        checked_psycopg_dsn(app_url)
+    except ValueError as exc:
+        raise ConfigError(f"GEOID_DATABASE_URL is not valid: {exc}") from None
+    return app_url, url.username, url.database
 
 
 def _resolve_app_password(url_password: str | None, override: str | None) -> str:
@@ -150,10 +184,15 @@ def _resolve_app_password(url_password: str | None, override: str | None) -> str
 
 def _resolve_admin_password(admin_dsn: str) -> str | None:
     """Prompt for the admin password only when the DSN and libpq env lack one."""
+    if has_unclear_password(admin_dsn):
+        raise _reject_unclear_password("GEOID_BOOTSTRAP_ADMIN_DSN")
     try:
         params = psycopg.conninfo.conninfo_to_dict(admin_dsn)
-    except psycopg.ProgrammingError as exc:
-        raise ConfigError(f"GEOID_BOOTSTRAP_ADMIN_DSN is not a valid DSN: {exc}") from exc
+    except (
+        psycopg.ProgrammingError,
+        UnicodeDecodeError,
+    ):  # its message can quote a part of the password
+        raise ConfigError("GEOID_BOOTSTRAP_ADMIN_DSN is not a valid DSN") from None
     if params.get("password") or os.environ.get("PGPASSWORD"):
         return None
     if sys.stdin.isatty():
@@ -201,8 +240,9 @@ def _load_config(argv: list[str] | None = None) -> BootstrapConfig:
         raise ConfigError("GEOID_DATABASE_URL is required (the canonical app URL)")
 
     _derive_app_url(raw_app_url, None)  # validate the URL before touching its parts
+    url = make_url(raw_app_url)
     app_password = _resolve_app_password(
-        make_url(raw_app_url).password, os.environ.get("GEOID_BOOTSTRAP_APP_PASSWORD")
+        url.query.get("password") or url.password, os.environ.get("GEOID_BOOTSTRAP_APP_PASSWORD")
     )
     app_url, app_role, app_db = _derive_app_url(raw_app_url, app_password)
     return BootstrapConfig(
@@ -226,12 +266,11 @@ def _preflight_settings(cfg: BootstrapConfig):
     environment alone; outside development both need the OIDC issuer and JWKS
     URL unless --skip-seed is passed. The seed step uses the env-only instance
     returned here. The migrate subprocess loads only DatabaseSettings, so it would
-    not catch missing OIDC config, and migration 0012 reads GEOID_PUBLIC_COLLECTION
-    straight from the environment, so only this check validates that slug.
+    not catch missing OIDC config.
 
     The intended public collection is the ``.env`` build's slug when ``.env``
     exists, else the env-only one. Each enabled step must write that slug: seed
-    uses the env-only build, and migration 0012 (if it runs) reads the exact
+    uses the env-only build, and migration 0012 (if it runs) gets the exact
     uppercase key with a ``public`` default, never ``.env``.
     """
     from pydantic import ValidationError
@@ -493,8 +532,12 @@ def run_migrations(cfg: BootstrapConfig) -> None:
     # env.py calls asyncio.run() which must own the event loop.
     # Drop every case variant: pydantic in the child matches env keys case-insensitively,
     # so a leftover lowercase key could point the migration at another database.
-    env = {k: v for k, v in os.environ.items() if k.upper() != "GEOID_DATABASE_URL"}
-    env["GEOID_DATABASE_URL"] = cfg.app_url
+    given = {
+        "GEOID_DATABASE_URL": cfg.app_url,
+        # The name that the preflight checked, so that no .env the child reads replaces it.
+        "GEOID_PUBLIC_COLLECTION": os.environ.get("GEOID_PUBLIC_COLLECTION", "public"),
+    }
+    env = {k: v for k, v in os.environ.items() if k.upper() not in given} | given
     result = subprocess.run([sys.executable, "-m", "geoid.cli", "migrate"], env=env, cwd=REPO_ROOT)
     if result.returncode != 0:
         raise StepError(f"`geoid migrate` exited {result.returncode} — see alembic output above")
@@ -520,7 +563,15 @@ async def _seed_async(cfg: BootstrapConfig, settings) -> None:
 
 def seed(cfg: BootstrapConfig, settings) -> None:
     print("→ seed (default catalog + reserved public collection)")
-    asyncio.run(_seed_async(cfg, settings))
+    try:
+        asyncio.run(_seed_async(cfg, settings))
+    except ProgrammingError as exc:
+        if getattr(exc.orig, "sqlstate", None) != "42P01":  # undefined table
+            raise
+        raise StepError(
+            "the database has no schema yet — run `geoid migrate` first, or pass --skip-seed "
+            "as well (the API creates the public collection when it starts)"
+        ) from exc
     print(f"  ✓ collection {settings.public_collection!r} ensured")
 
 
@@ -549,7 +600,7 @@ def verify(cfg: BootstrapConfig) -> list[str]:
     """Read back the final state as the app role (doubles as a credential check)."""
     print("→ verify (connecting as the app role)")
     try:
-        conn = psycopg.connect(_psycopg_dsn(cfg.app_url))
+        conn = psycopg.connect(psycopg_dsn(cfg.app_url))
     except psycopg.OperationalError as exc:
         raise StepError(
             f"cannot connect as {cfg.app_role!r}: {exc}\n"
@@ -678,7 +729,8 @@ def main(argv: list[str] | None = None) -> int:
         if cfg.dry_run and not db_existed:
             print(
                 f"\n[dry-run] database {cfg.app_db!r} does not exist yet — extensions, "
-                "parity check, migrations, seed and verify would follow its creation"
+                "parity check, migrations, seed and verify would follow its creation, "
+                "except the skipped steps above"
             )
             print("✓ dry-run complete (nothing mutated)")
             return 0
@@ -693,20 +745,17 @@ def main(argv: list[str] | None = None) -> int:
             print(
                 f"\n[dry-run] would then run `geoid migrate` (as {cfg.app_role!r}), "
                 "check the identity golden vectors against the deployed recipe, "
-                "seed the public collection, and verify"
+                "seed the public collection, and verify, except the skipped steps above"
             )
             print("✓ dry-run complete (nothing mutated)")
             return 0
 
         if cfg.skip_migrate:
-            print("→ migrations skipped (--skip-migrate)")
+            print("→ migrations and identity golden vectors skipped (--skip-migrate)")
         else:
             run_migrations(cfg)
-        # The vectors check validates the DEPLOYED geoid_geom_hash_v2 (recipe v2 is
-        # engine-independent), so it can only run once migrate has created it.
-        if cfg.skip_migrate:
-            print("→ identity golden vectors skipped (--skip-migrate: function not deployed)")
-        else:
+            # The vectors check validates the DEPLOYED geoid_geom_hash_v2 (recipe v2 is
+            # engine-independent), so it can only run once migrate has created it.
             with _connect(cfg, dbname=cfg.app_db) as conn:
                 drift += check_hash_vectors(conn)
         if cfg.skip_seed:

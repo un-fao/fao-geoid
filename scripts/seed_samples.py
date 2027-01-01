@@ -86,7 +86,12 @@ def main() -> int:
         resp = _post(client, invalid)
         if resp.status_code != 422:
             errors += 1
-        print(f"  [{resp.status_code}] {resp.json().get('reason')}")
+        body = resp.json()
+        # The database gives a reason; input refused before it gets there has a detail.
+        reason = body.get("reason") or body.get("detail") or body.get("message")
+        if isinstance(reason, list):
+            reason = "; ".join(error["msg"] for error in reason)
+        print(f"  [{resp.status_code}] {reason}")
 
         if first_geoid:
             # Resolver lives at the app root (BASE already includes any /geoid root_path).
