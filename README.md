@@ -36,8 +36,11 @@ Developed by FAO under the [Open Foris Initiative](https://openforis.org).
 Interactive docs live at `/docs` on a running instance. The examples below assume
 `http://localhost:8000` (see [Quickstart](#quickstart)).
 
-If the database has no free connections, any route answers `503` with a `Retry-After` header.
-Wait that many seconds and send the request again.
+If the database has no free connections, is restarting, or cancels a request to end a deadlock, the
+API answers `503` with a `Retry-After` header. Wait that many seconds and send the request again.
+Reads and uploads are safe to repeat. Before repeating a change to a collection or a grant, check
+whether the first request went through. `/health` also answers `503` when it cannot reach the
+database, but sends `Retry-After` only when a short wait is likely to help.
 
 ### Mint
 

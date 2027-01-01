@@ -6,8 +6,13 @@ A single async engine per process. Sessions are per-request and yielded by
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+import asyncio
+import ssl
+from collections.abc import AsyncIterator, Coroutine
+from typing import Any, TypeVar
 
+from sqlalchemy import event
+from sqlalchemy.engine.interfaces import DBAPIConnection, Dialect
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -22,6 +27,8 @@ from geoid.config import Settings, get_settings
 class Base(DeclarativeBase):
     """Declarative base for all GeoID ORM models."""
 
+
+_T = TypeVar("_T")
 
 _engine: AsyncEngine | None = None
 _sessionmaker: async_sessionmaker[AsyncSession] | None = None
@@ -39,7 +46,7 @@ def _build_engine(settings: Settings) -> AsyncEngine:
         server_settings["idle_in_transaction_session_timeout"] = str(
             settings.db_idle_in_tx_timeout_ms
         )
-    return create_async_engine(
+    engine = create_async_engine(
         settings.database_url,
         pool_pre_ping=True,
         pool_size=settings.db_pool_size,
@@ -48,6 +55,30 @@ def _build_engine(settings: Settings) -> AsyncEngine:
         future=True,
         connect_args={"server_settings": server_settings},
     )
+    event.listen(engine.sync_engine, "do_connect", _connect)
+    return engine
+
+
+def _connect(
+    dialect: Dialect, _conn_rec: object, cargs: tuple[Any, ...], cparams: dict[str, Any]
+) -> DBAPIConnection:
+    """Open a connection, raising every network failure as a ``ConnectionError``.
+
+    asyncio reports a host with several refusing addresses, a failed name lookup and a
+    timeout as other kinds of OSError. Past this point they could not be told apart
+    from other file and socket errors. A missing certificate file or a failed
+    certificate check is a wrong setting, which a retry does not fix, so it stays as is.
+    A missing Unix socket means that the server, or the proxy in front of it, is down.
+    """
+    try:
+        return dialect.connect(*cargs, **cparams)
+    except (ConnectionError, PermissionError, ssl.SSLError):
+        raise
+    except OSError as exc:
+        is_unix_socket = str(cparams.get("host")).startswith("/")
+        if isinstance(exc, FileNotFoundError) and not is_unix_socket:
+            raise
+        raise ConnectionError(f"{type(exc).__name__}: {exc}") from exc
 
 
 # No lock needed: check-then-assign is synchronous (no `await` between the `is None`
@@ -90,6 +121,23 @@ async def get_session() -> AsyncIterator[AsyncSession]:
         except Exception:
             await session.rollback()
             raise
+
+
+async def give_up_after(seconds: float, work: Coroutine[Any, Any, _T]) -> _T:
+    """Like ``asyncio.wait_for``, but it also ends when the connection has gone silent.
+
+    The driver's own cleanup then waits for an answer as well, so one cancel is not enough.
+    """
+    task = asyncio.create_task(work)
+    try:
+        await asyncio.wait([task], timeout=seconds)
+        if not task.done():
+            raise TimeoutError(f"no answer from the database within {seconds:g} s")
+        return task.result()
+    finally:
+        for _ in range(2):
+            task.cancel()
+            await asyncio.wait([task], timeout=0.5)
 
 
 async def dispose_engine() -> None:
