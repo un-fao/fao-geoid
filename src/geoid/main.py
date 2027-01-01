@@ -150,9 +150,10 @@ def _swagger_oauth2(settings: Settings) -> tuple[list, dict | None]:
         return [], None
     from fastapi.security import OAuth2AuthorizationCodeBearer
 
+    endpoints = f"{settings.oidc_issuer.rstrip('/')}/protocol/openid-connect"
     oauth2_scheme = OAuth2AuthorizationCodeBearer(
-        authorizationUrl=settings.oidc_auth_url or "",
-        tokenUrl=settings.oidc_token_url or "",
+        authorizationUrl=f"{endpoints}/auth",
+        tokenUrl=f"{endpoints}/token",
         auto_error=False,
         scheme_name="Single Sign-On",
         description=(
@@ -229,8 +230,6 @@ def create_app() -> FastAPI:
                 route.include_in_schema = True
 
     _unlock_credential_free_operations(app)
-
-    app.state.settings = settings
     return app
 
 

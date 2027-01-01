@@ -89,7 +89,7 @@ def test_openapi_is_flag_invariant(monkeypatch):
                 env.setenv("GEOID_RESOLVER_CACHE_MAX_AGE", str(max_age))
                 get_settings.cache_clear()
                 app = create_app()
-                assert app.state.settings.resolver_cache_max_age == max_age
+                assert get_settings().resolver_cache_max_age == max_age
                 schemas.append(app.openapi())
     finally:
         get_settings.cache_clear()

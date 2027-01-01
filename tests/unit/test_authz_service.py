@@ -26,7 +26,7 @@ def _grant(role: str):
 
 
 ANON = Principal.anonymous()
-ADMIN = Principal.admin()
+ADMIN = Principal(subject="admin", is_admin=True)
 USER = Principal(subject="kc-1", email="u@x.org", email_verified=True)
 
 CLOSED = _collection(public_write=False)
