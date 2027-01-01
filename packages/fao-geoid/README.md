@@ -91,6 +91,9 @@ so `geoid` is a string; compare with `str(mint(g)) == result["geoid"]`.
   client cannot use (not JSON, or without the fields it reads), raise `APIError` with `.status`
   and `.body`; network failures raise `TransportError`. Retrying a registration is safe: the
   same geometry always gets the same geoid.
+- Each try waits up to `timeout` seconds (600 by default) to connect, and again for each wait on
+  data. The value also applies when you pass your own `http_client`, whose own timeout is not
+  used: for a shorter limit, pass `Client(url, http_client=..., timeout=30)`.
 - If a batch request fails partway, the `APIError` or `TransportError` carries `.offset` (the
   input position where the failed chunk starts) and `.partial` (the merged results of the chunks
   before it). In `register_many`, every accepted row in `.partial` is already stored. After a
@@ -108,8 +111,10 @@ The geoid depends on the binary64 values of the coordinates, not on how they are
 Python floats and numpy float64 values are used exactly; `Decimal` and numeric strings are
 converted with correct rounding. Losing precision before minting (float32, rounding, or the
 9-decimal GeoJSON a resolver returns) changes the geoid only when it moves a coordinate across a
-lattice rounding boundary; a shift of 1e-8° usually keeps the same geoid. Keep the original
-coordinates, and treat the registered geoid as the reference.
+lattice rounding boundary. A shift of 1e-8° has about a 1 in 10 chance of that for each
+full-precision coordinate value, so most points keep their geoid and most polygons with 20 or more
+vertices get a new one. Keep the original coordinates, and treat the registered geoid as the
+reference.
 
 ## Performance
 
@@ -117,6 +122,11 @@ Offline minting runs at roughly 2.7 million vertices per second on one core: abo
 small polygon and 2 ms for a 5,000-vertex one. Registering is limited by the server's write
 path, so a large batch takes minutes where minting it takes under a second. Importing shapely
 costs about 0.1 s, paid only for WKT input or `check_valid=True`.
+
+For large uploads, keep the default `chunk_size` of 1000 and run at most two `register_many` calls
+at a time. That is the load the service has been tested with, and two uploads side by side did not
+slow each other down. A larger chunk does not make the server faster per geometry, and there is more
+to send again if a request fails. Use a smaller one for geometries with thousands of vertices.
 
 Two things to watch with big inputs:
 

@@ -580,6 +580,7 @@ def test_register_many_timeout_carries_offset_and_partial(client, api):
 
     assert info.value.offset == 2
     assert info.value.partial["summary"]["accepted"] == 2
+    assert isinstance(info.value.__cause__, httpx.ReadTimeout)
 
 
 # --- resolve ---------------------------------------------------------------
@@ -637,6 +638,7 @@ def test_resolve_many_error_offset_is_the_original_input_position(client, api):
 
     assert info.value.offset == 3
     assert info.value.partial["not_found"] == ids[:2]
+    assert info.value.__cause__ is None
 
 
 # --- retries ---------------------------------------------------------------

@@ -51,7 +51,9 @@ class Client:
     or fragment. Batches are sent sequentially in chunks of ``chunk_size`` (1-4000).
     Transport errors and 429/502/503/504 are retried ``retries`` times with jittered
     backoff, or after a ``Retry-After`` delay (capped at 60 s); retrying is safe
-    because registering is idempotent. ``http_client`` (for authentication, proxies,
+    because registering is idempotent. ``timeout`` is how many seconds each try may wait
+    to connect or for more data, and it replaces the timeout of an ``http_client`` you
+    pass. ``http_client`` (for authentication, proxies,
     custom TLS or tests) stays owned by the caller: :meth:`close` closes only a pool
     this client created.
     """
@@ -152,7 +154,8 @@ class Client:
                 if not _is_resolve_reply(body, chunk):
                     raise _unexpected("POST", f"{self._base_url}/bulk_resolve", response)
             except (APIError, TransportError) as exc:
-                raise _with_progress(exc, first_position[chunk[0]], result) from exc
+                exc.offset, exc.partial = first_position[chunk[0]], result
+                raise
             result["features"].extend(body["features"])
             result["not_found"].extend(body["not_found"])
         return result
@@ -194,7 +197,8 @@ class Client:
             try:
                 self._register_chunk(chunk, start, report)
             except (APIError, TransportError) as exc:
-                raise _with_progress(exc, start, report) from exc
+                exc.offset, exc.partial = start, report
+                raise
             start += len(chunk)
         return report
 
@@ -359,8 +363,6 @@ def _is_resolve_reply(body: dict[str, Any], requested: list[str]) -> bool:
         return False
     if not (isinstance(features, list) and all(_is_feature(feature) for feature in features)):
         return False
-    if not (isinstance(not_found, list) and all(isinstance(g, str) for g in not_found)):
-        return False
     found = [feature["id"] for feature in features]
     found_set = set(found)
     return found == [g for g in requested if g in found_set] and not_found == [
@@ -412,11 +414,3 @@ def _unexpected(method: str, url: str, response: httpx.Response) -> APIError:
         status=response.status_code,
         body=response.text,
     )
-
-
-def _with_progress(
-    exc: APIError | TransportError, offset: int, partial: Any
-) -> APIError | TransportError:
-    if isinstance(exc, APIError):
-        return type(exc)(str(exc), status=exc.status, body=exc.body, offset=offset, partial=partial)
-    return TransportError(str(exc), offset=offset, partial=partial)
