@@ -76,12 +76,24 @@ async def test_flag_off_openapi_has_no_if_none_match_parameter(client):
     assert "if-none-match" not in json.dumps(resp.json()).lower()
 
 
-async def test_openapi_is_flag_invariant(oidc_client, cache_client):
-    # The two fixtures differ ONLY in resolver_cache_max_age (0 vs 3600):
-    # the flag must never leak into the schema.
-    off = (await oidc_client.get("/openapi.json")).json()
-    on = (await cache_client.get("/openapi.json")).json()
-    assert off == on
+def test_openapi_is_flag_invariant(monkeypatch):
+    # create_app reads the settings while it builds the app, so the flag has to be in
+    # the environment, not in a dependency override.
+    from geoid.config import get_settings
+    from geoid.main import create_app
+
+    schemas = []
+    try:
+        with monkeypatch.context() as env:
+            for max_age in (0, 3600):
+                env.setenv("GEOID_RESOLVER_CACHE_MAX_AGE", str(max_age))
+                get_settings.cache_clear()
+                app = create_app()
+                assert app.state.settings.resolver_cache_max_age == max_age
+                schemas.append(app.openapi())
+    finally:
+        get_settings.cache_clear()
+    assert schemas[0] == schemas[1]
 
 
 # --- Anonymous 200s: ETag + Cache-Control + Vary -----------------------------
@@ -155,11 +167,15 @@ async def test_if_none_match_tolerates_rfc9110_forms(cache_client, mint_probe, t
     assert resp.status_code == 304
 
 
-def test_etag_salt_rotates_with_version_and_base_url():
-    from geoid.api.responses import _representation_salt
+def test_etag_salt_rotates_with_version_and_base_url(monkeypatch):
+    from geoid.api import responses
 
-    assert _representation_salt("https://a.example") != _representation_salt("https://b.example")
-    assert _representation_salt("https://a.example") == _representation_salt("https://a.example")
+    salt = responses._representation_salt.__wrapped__  # past the lru_cache
+    original = salt("https://a.example")
+    assert salt("https://a.example") == original
+    assert salt("https://b.example") != original
+    monkeypatch.setattr(responses, "__version__", "0.0.0-other")
+    assert salt("https://a.example") != original
 
 
 async def test_non_matching_if_none_match_answers_200(cache_client, mint_probe):

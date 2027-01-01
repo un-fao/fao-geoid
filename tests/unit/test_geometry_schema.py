@@ -145,9 +145,9 @@ def test_rejects_unusable_lines(geometry):
 
 
 def test_rejects_empty_multipoint():
-    # RFC 7946 sets no minimum for MultiPoint; an empty one must not reach the DB as
-    # a constant per-type WKB. geojson-pydantic rejects coordinates: [] at the schema.
-    with pytest.raises(ValidationError):
+    # RFC 7946 sets no minimum for MultiPoint and geojson-pydantic accepts an empty one;
+    # PlaceCreate's own validator rejects it.
+    with pytest.raises(ValidationError, match="geometry is empty"):
         PlaceCreate.model_validate(
             {
                 "type": "Feature",
@@ -328,8 +328,11 @@ def test_wkt_and_geojson_produce_identical_hash_text():
 # --- 2D-only: any Z ordinate is rejected at the boundary (422) ---------------
 
 
+_Z_REJECTED = r"3D \(Z\) coordinates are not supported"
+
+
 def test_rejects_3d_point():
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError, match=_Z_REJECTED):
         PlaceCreate.model_validate(
             {
                 "type": "Feature",
@@ -340,7 +343,7 @@ def test_rejects_3d_point():
 
 
 def test_rejects_3d_polygon():
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError, match=_Z_REJECTED):
         PlaceCreate.model_validate(
             {
                 "type": "Feature",
@@ -354,7 +357,7 @@ def test_rejects_3d_polygon():
 
 
 def test_rejects_3d_multipoint():
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError, match=_Z_REJECTED):
         PlaceCreate.model_validate(
             {
                 "type": "Feature",
@@ -367,7 +370,7 @@ def test_rejects_3d_multipoint():
 def test_rejects_mixed_2d_3d_vertices():
     # A single Z-bearing ring vertex among 2D ones must still be rejected — proves
     # the any-leaf detection, not just an all-or-nothing first-vertex check.
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError, match=_Z_REJECTED):
         PlaceCreate.model_validate(
             {
                 "type": "Feature",
@@ -383,7 +386,7 @@ def test_rejects_mixed_2d_3d_vertices():
 def test_rejects_3d_wkt_string():
     # The WKT codec rejects the Z dimension from the text, in the mode="before"
     # validator, with the same 2D-only message the GeoJSON path gets.
-    with pytest.raises(ValidationError, match=r"3D \(Z\) coordinates are not supported"):
+    with pytest.raises(ValidationError, match=_Z_REJECTED):
         PlaceCreate.model_validate(_wkt_feature("POINT Z (1 2 5)"))
 
 

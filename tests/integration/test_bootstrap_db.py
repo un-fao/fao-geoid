@@ -159,7 +159,8 @@ def test_rerun_never_silently_rotates_the_password(_postgis):
         _postgis, role, db, "--skip-migrate", "--skip-seed", password="some-new-password"
     )
     assert wrong.returncode == 1, wrong.stdout + wrong.stderr
-    assert "--reset-app-password" in wrong.stdout
+    hint = wrong.stdout.partition("Wrong app password?")[2]
+    assert "--reset-app-password" in hint
     assert _snapshot(_postgis, role, db)["owner"] == role  # original password still valid
 
     # Opting in rotates it, and the new credentials pass verification.

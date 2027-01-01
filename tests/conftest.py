@@ -229,6 +229,32 @@ async def session(db_clean):
 
 
 @pytest.fixture
+async def read_only_session(_migrated):
+    """A session on the migrated database for tests that never write.
+
+    It skips the ``db_clean`` reset, and the server refuses any write through it.
+    """
+    from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+    from sqlalchemy.pool import NullPool
+
+    from geoid.config import get_settings
+
+    engine = create_async_engine(
+        _migrated,
+        poolclass=NullPool,
+        connect_args={
+            "server_settings": {
+                "default_transaction_read_only": "on",
+                "statement_timeout": str(get_settings().db_statement_timeout_ms),
+            }
+        },
+    )
+    async with AsyncSession(engine) as s:
+        yield s
+    await engine.dispose()
+
+
+@pytest.fixture
 async def client(db_clean, oidc_keypair):
     """An httpx AsyncClient bound to a freshly built app (in-process ASGI).
 
@@ -323,6 +349,7 @@ def make_token(oidc_keypair):
         claims = {"sub": sub, "iss": iss, "aud": aud, "exp": now + exp_delta, "iat": now}
         if email is not None:
             claims["email"] = email
+        if email_verified is not None:
             claims["email_verified"] = email_verified
         if roles:
             claims["resource_access"] = {"geoid-roles": {"roles": list(roles)}}

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -16,9 +17,10 @@ def test_alembic_ini_env_override(monkeypatch):
     assert cli._alembic_ini() == "/custom/alembic.ini"
 
 
-def test_alembic_ini_resolves_to_repo_file(monkeypatch):
+def test_alembic_ini_resolves_to_repo_file_from_any_folder(monkeypatch, tmp_path):
     monkeypatch.delenv("GEOID_ALEMBIC_INI", raising=False)
-    assert cli._alembic_ini().endswith("alembic.ini")
+    monkeypatch.chdir(tmp_path)
+    assert cli._alembic_ini() == str(Path(__file__).resolve().parents[2] / "alembic.ini")
 
 
 def test_main_dispatches_web(monkeypatch):

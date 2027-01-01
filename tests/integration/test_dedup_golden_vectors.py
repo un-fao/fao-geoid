@@ -73,8 +73,8 @@ def sync_conn(_migrated):
 
 
 @pytest.mark.parametrize("vector", _HASH_VECTORS, ids=lambda vector: vector["name"])
-async def test_deployed_digest_matches_fixture_and_reference(session, vector):
-    deployed = await _digest(session, _V2_SQL, vector)
+async def test_deployed_digest_matches_fixture_and_reference(read_only_session, vector):
+    deployed = await _digest(read_only_session, _V2_SQL, vector)
     assert deployed == vector["sha256"], (
         f"deployed geoid_geom_hash_v2 drifted from the pinned corpus on "
         f"{vector['name']!r} — the SQL recipe no longer matches the frozen spec"
@@ -85,47 +85,47 @@ async def test_deployed_digest_matches_fixture_and_reference(session, vector):
 
 
 @pytest.mark.parametrize("vector", _HASH_VECTORS, ids=lambda vector: vector["name"])
-async def test_canonical_bytes_parity_sql_vs_reference(session, vector):
+async def test_canonical_bytes_parity_sql_vs_reference(read_only_session, vector):
     # Byte-level, not just digest-level: an assembly/sort/endianness divergence
     # must surface as the exact differing bytes.
     sql_bytes = (
-        await session.execute(_BYTES_SQL, {"geojson": json.dumps(vector["geojson"])})
+        await read_only_session.execute(_BYTES_SQL, {"geojson": json.dumps(vector["geojson"])})
     ).scalar_one()
     assert bytes(sql_bytes) == geometry_identity.canonical_bytes(vector["geojson"])
 
 
-async def test_wrapper_is_flipped_to_v2_for_every_vector(session):
+async def test_wrapper_is_flipped_to_v2_for_every_vector(read_only_session):
     # Migration 0008 re-points geoid_geom_hash_default (the arbiter's one entry
     # point) at the v2 recipe — dedup and identity flip together.
     for vector in _HASH_VECTORS:
-        wrapper = await _digest(session, _WRAPPER_SQL, vector)
+        wrapper = await _digest(read_only_session, _WRAPPER_SQL, vector)
         assert wrapper == vector["sha256"], vector["name"]
 
 
 @pytest.mark.parametrize("vector", _ERROR_VECTORS, ids=lambda vector: vector["name"])
-async def test_degenerate_vector_raises_gd001_in_sql_and_the_reference(session, vector):
+async def test_degenerate_vector_raises_gd001_in_sql_and_the_reference(read_only_session, vector):
     with pytest.raises(DBAPIError) as exc_info:
-        await _digest(session, _V2_SQL, vector)
+        await _digest(read_only_session, _V2_SQL, vector)
     assert sqlstate_of(exc_info.value) == SQLSTATE_DEGENERATE_GEOMETRY
-    await session.rollback()
+    await read_only_session.rollback()
     with pytest.raises(geometry_identity.DegenerateGeometryError):
         geometry_identity.geom_hash_v2(vector["geojson"])
 
 
 @pytest.mark.parametrize("vector", _WKT_VECTORS, ids=lambda vector: vector["name"])
-async def test_wkt_form_converges_on_the_geojson_digest(session, vector):
+async def test_wkt_form_converges_on_the_geojson_digest(read_only_session, vector):
     # Production converts WKT via the app codec (shapely) before the DB ever sees
     # it; pin BOTH that path and the DB's own WKT parser onto the same digest.
     assert geometry_identity.geom_hash_v2(decode_geometry(vector["wkt"])).hex() == vector["sha256"]
-    db_wkt = (await session.execute(_WKT_SQL, {"wkt": vector["wkt"]})).scalar_one()
+    db_wkt = (await read_only_session.execute(_WKT_SQL, {"wkt": vector["wkt"]})).scalar_one()
     assert db_wkt == vector["sha256"]
 
 
-async def test_v1_recipe_function_is_gone(session):
+async def test_v1_recipe_function_is_gone(read_only_session):
     # 0008 drops the GEOS-bound geoid_geom_hash(geometry, float8): no live
     # engine-dependent hash may stay callable on an identity database.
     count = (
-        await session.execute(
+        await read_only_session.execute(
             text("SELECT count(*) FROM pg_proc WHERE proname = 'geoid_geom_hash'")
         )
     ).scalar_one()

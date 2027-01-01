@@ -24,7 +24,11 @@ The rules this file pins (client meeting 2026-07-07 + rulings 2026-07-09, round 
 
 from __future__ import annotations
 
+from unittest.mock import AsyncMock
+
 import pytest
+
+from geoid.repositories import place_repo
 
 pytestmark = pytest.mark.integration
 
@@ -155,17 +159,22 @@ async def test_mint_matrix(oidc_client, personas, config):
 
 
 @pytest.mark.parametrize("config", CONFIGS)
-async def test_bulk_matrix(oidc_client, personas, config):
+async def test_bulk_matrix(oidc_client, personas, config, monkeypatch):
     cfg = CONFIGS[config]
     slug = f"bulk-{config}"
     await _setup_collection(oidc_client, slug, cfg, personas)
+    insert_place = AsyncMock(wraps=place_repo.insert_place)
+    monkeypatch.setattr(place_repo, "insert_place", insert_place)
 
     for index, (persona, headers) in enumerate(personas.items()):
         allowed = persona in WRITERS_ALWAYS or cfg["public_write"]
+        insert_place.reset_mock()
         fc = {"type": "FeatureCollection", "features": [_square(10 * (index + 1), 20)]}
         resp = await oidc_client.post(f"/collections/{slug}/items/bulk", headers=headers, json=fc)
         expected = 200 if allowed else 403
         assert resp.status_code == expected, f"{persona} on {config}: {resp.text}"
+        # A refused batch is refused before its first insert, not rolled back after it.
+        assert insert_place.await_count == (1 if allowed else 0), f"{persona} on {config}"
 
 
 # --- repeat mints answer identically for every persona ------------------------------

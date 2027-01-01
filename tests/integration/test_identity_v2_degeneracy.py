@@ -26,7 +26,7 @@ from geoid.deps import Principal
 from geoid.models import Collection
 from geoid.repositories import place_repo
 from geoid.repositories._pg_errors import SQLSTATE_DEGENERATE_GEOMETRY, sqlstate_of
-from geoid.schemas.place import PlaceCreate
+from geoid.schemas.place import BulkAccepted, PlaceCreate
 from geoid.services import registry_service
 from geoid.services.exceptions import GeometryInvalidError
 
@@ -135,6 +135,17 @@ async def test_bulk_service_backstop_rejects_the_row_not_the_batch(session):
     )
     assert outcome.reason == "invalid_geometry"
     assert "identity precision" in outcome.detail
+
+    good = PlaceCreate.model_validate(_feature(_GOOD_COORDS))
+    survivor = await registry_service._mint_one(
+        session,
+        settings=get_settings(),
+        principal=Principal.anonymous(),
+        collection=collection,
+        index=1,
+        feature=good,
+    )
+    assert isinstance(survivor, BulkAccepted)
 
 
 # A MultiPolygon with an empty member passes geojson-pydantic, but the recipe has
