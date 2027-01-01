@@ -79,13 +79,14 @@ Append `?format=wkt` to get the geometry as bare `text/plain` WKT.
 Submit a GeoJSON FeatureCollection. Features are processed in order within the request, each one
 minted or matched to its existing geoid exactly as a single mint would be. The response is always
 `200` with a per-feature report: one bad feature never sinks the batch (partial success), and
-identical geometries within a batch all receive the same geoid. The FAO-hosted instance accepts
-up to 4,000 features per request; a self-hosted instance defaults to 1,000
-(`GEOID_BULK_MAX_FEATURES`). Larger requests are refused with `413`, never truncated. Processing
-time grows with batch size, so keep the client timeout generous for large batches. A received
-report means the accepted features are stored. After a timeout or disconnect the outcome is
-unknown; submitting the batch again is safe and returns the same geoids. An
-asynchronous, storage-based ingestion path for very large datasets (upload a file, then poll a
+identical geometries within a batch all receive the same geoid. The exception is an otherwise valid
+feature whose `id` is not storable text (a NUL byte or an unpaired surrogate): it refuses the whole
+batch with `422`. The FAO-hosted instance accepts up to 4,000 features per request; a self-hosted
+instance defaults to 1,000 (`GEOID_BULK_MAX_FEATURES`). Larger requests are refused with `413`,
+never truncated. Processing time grows with batch size, so keep the client timeout generous for
+large batches. A received report means the accepted features are stored. After a timeout or
+disconnect the outcome is unknown; submitting the batch again is safe and returns the same geoids.
+An asynchronous, storage-based ingestion path for very large datasets (upload a file, then poll a
 job) is planned but not available yet.
 
 ```bash
@@ -136,7 +137,10 @@ curl -s http://localhost:8000/bulk_resolve -H 'Content-Type: application/json' -
   ([ADR-012](docs/adr/ADR-012-latitude-only-coordinate-bounds.md)).
 - `geometry` as a GeoJSON object or as a WKT string holding one complete ASCII geometry, with
   only spaces, tabs or line breaks after it. Coordinates are decimal numbers.
-- The Feature `id`, if present, is stored as `external_id` and echoed back.
+- The Feature `id`, if present, is stored as `external_id` and echoed back. If the geometry already
+  has a geoid, the `id` is echoed but not stored. A managed collection keeps its stored ids unique
+  in an index, so it refuses a new one too long for that index: from about 2.7 kB, or more if the
+  text compresses well.
 - `properties` are accepted but never stored.
 - Invalid or degenerate geometry answers `422`. Nothing is auto-repaired.
 

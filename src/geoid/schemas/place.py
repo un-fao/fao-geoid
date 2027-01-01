@@ -243,7 +243,7 @@ class PlaceRecord(BaseModel):
 # single POST would return, and internal_error mirrors the single-row 500 (an
 # unrecognised integrity violation answers 500 there, one rejected row here).
 BulkRejectReason = Literal[
-    "schema_invalid",  # failed the PlaceCreate pydantic schema (single-row 422)
+    "schema_invalid",  # failed the PlaceCreate schema, or external_id too long (single-row 422)
     "invalid_geometry",  # unsupported type / not ST_IsValid / unparseable GeoJSON (422)
     "external_id_conflict",  # duplicate (collection, external_id) — 409
     "geoid_conflict",  # geoid PK collision — 409 (backstop)

@@ -32,6 +32,7 @@ from geoid.repositories._pg_errors import (
     SQLSTATE_CHECK_VIOLATION,
     SQLSTATE_DEGENERATE_GEOMETRY,
     SQLSTATE_NUMERIC_OUT_OF_RANGE,
+    is_external_id_too_long,
     pg_fields,
     sqlstate_of,
 )
@@ -48,6 +49,7 @@ from geoid.schemas.place import (
 from geoid.services import authz_service
 from geoid.services.exceptions import (
     AnonymousWriteForbiddenError,
+    ExternalIdTooLongError,
     GeometryInvalidError,
     RegistryConsistencyError,
     WriteNotAuthorizedError,
@@ -138,6 +140,7 @@ async def create_place(
         AnonymousWriteForbiddenError: anon POST to a non-anonymous collection.
         WriteNotAuthorizedError: authenticated caller without an editor/owner grant
             POSTing to a non-writable collection.
+        ExternalIdTooLongError: the collection's external_id index cannot hold the id.
         GeometryInvalidError: geometry unparseable / invalid (422 with reason).
     """
     await _authorize_write(session, principal, collection)
@@ -175,6 +178,8 @@ async def create_place(
             # geometry the identity lattice cannot represent (GD001 / 22003).
             await session.rollback()
             raise GeometryInvalidError(backstop_message) from exc
+        if is_external_id_too_long(exc, external_id):
+            raise ExternalIdTooLongError() from exc
         if sqlstate_of(exc) not in GEOJSON_PARSE_SQLSTATES:
             # Programming/schema drift (e.g. a missing SQL function, 42883) is NOT
             # the client's geometry — re-raise for a loud 500, never a silent 422.
@@ -314,6 +319,13 @@ async def _mint_one(
                 detail=backstop_message,
                 external_id=external_id,
             )
+        if is_external_id_too_long(exc, external_id):
+            return BulkRejected(
+                index=index,
+                reason="schema_invalid",
+                detail=str(ExternalIdTooLongError()),
+                external_id=external_id,
+            )
         if sqlstate_of(exc) not in GEOJSON_PARSE_SQLSTATES:
             # Programming/schema drift — abort the batch loudly; a mislabelled
             # per-feature invalid_geometry would hide a server-side outage.
@@ -389,8 +401,20 @@ async def _classify_integrity(
 
 
 def _validation_detail(exc: ValidationError) -> str:
-    """A concise one-line summary of the first pydantic error (for ``schema_invalid``)."""
-    first = exc.errors()[0]
+    """A concise one-line summary of one pydantic error (for ``schema_invalid``).
+
+    The geometry union reports errors for every member, so skip the members whose
+    ``type`` is not the submitted one.
+    """
+    errors = exc.errors()
+    other_types = {
+        error["loc"][:2]
+        for error in errors
+        if error["type"] == "literal_error" and error["loc"][::2] == ("geometry", "type")
+    }
+    first = next((error for error in errors if error["loc"][:2] not in other_types), None)
+    if first is None:
+        return "geometry.type: unsupported geometry type"
     loc = ".".join(str(part) for part in first.get("loc", ()))
     msg = first.get("msg", "validation error")
     return f"{loc}: {msg}" if loc else msg
