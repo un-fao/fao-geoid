@@ -5,10 +5,12 @@
 .github
 .venv
 venv
-__pycache__
-*.py[cod]
-.pytest_cache
-.ruff_cache
+**/__pycache__
+**/*.py[cod]
+**/.pytest_cache
+**/.ruff_cache
+**/.mypy_cache
+**/.benchmark_cache
 .coverage
 coverage.xml
 htmlcov
@@ -18,6 +20,11 @@ _blobstore
 .env
 .env.*
 !.env.example
-.DS_Store
+**/.DS_Store
+# Local notes and tool state, never committed
+**/local-scripts
+**/.claude
+**/CLAUDE.md
+**/.fast
 .idea
 .vscode
