@@ -22,7 +22,8 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U geoid -d geoid"]
+      # Over TCP: on first start the image runs a temporary server on the socket only.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U geoid -d geoid"]
       interval: 5s
       timeout: 5s
       retries: 12

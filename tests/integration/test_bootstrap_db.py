@@ -177,6 +177,13 @@ def test_rerun_never_silently_rotates_the_password(_postgis):
     assert _snapshot(_postgis, role, db, password="some-new-password")["owner"] == role
 
 
+def test_seeding_a_database_without_a_schema_explains_what_to_do(_postgis):
+    result = _run_bootstrap(_postgis, "geoid_noschema", "geoid_noschemadb", "--skip-migrate")
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "run `geoid migrate` first" in result.stdout
+    assert "Traceback" not in result.stderr
+
+
 def test_wrong_owner_database_is_refused(_postgis):
     role, db = "geoid_app2", "geoid_wrongowner"
     _admin_execute(_postgis, f"CREATE DATABASE {db} OWNER geoid")

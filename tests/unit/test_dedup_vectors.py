@@ -240,6 +240,35 @@ def test_regeneration_onto_drifted_fixture_is_refused(tmp_path):
     dedup_vectors.refuse_silent_regeneration(fresh, out, force=True)  # explicit opt-in
 
 
+@pytest.mark.parametrize(
+    "change",
+    ["conflict", "no_vectors", "empty", "other_recipe", "odd_names", "renamed", "duplicate"],
+)
+def test_regeneration_over_a_damaged_fixture_is_refused(tmp_path, change):
+    out = tmp_path / "fixture.json"
+    renamed = [{**VECTORS[0], "name": "old name"}, *VECTORS[1:]]
+    out.write_text(
+        {
+            "conflict": "<<<<<<< HEAD\n{}",
+            "no_vectors": "{}",
+            "renamed": json.dumps({"recipe_version": "v2", "vectors": renamed}),
+            "empty": '{"recipe_version": "v2", "vectors": {}}',
+            "other_recipe": json.dumps({"recipe_version": "v1", "vectors": VECTORS}),
+            "odd_names": '{"recipe_version": "v2", "vectors": [{"name": null}, {"name": "x"}]}',
+            "duplicate": json.dumps(
+                {"recipe_version": "v2", "vectors": [{**VECTORS[0], "sha256": "0"}, *VECTORS]}
+            ),
+        }[change]
+    )
+    fresh = dedup_vectors.generate_fixture()
+    with pytest.raises(
+        dedup_vectors.StepError,
+        match={"renamed": "old name", "odd_names": "None, 'x'"}.get(change, "read"),
+    ):
+        dedup_vectors.refuse_silent_regeneration(fresh, out, force=False)
+    dedup_vectors.refuse_silent_regeneration(fresh, out, force=True)
+
+
 def test_regeneration_over_identical_or_missing_fixture_is_allowed(tmp_path):
     fresh = dedup_vectors.generate_fixture()
     dedup_vectors.refuse_silent_regeneration(fresh, tmp_path / "absent.json", force=False)
@@ -259,6 +288,45 @@ def test_cli_requires_exactly_one_mode():
 def test_cli_check_requires_a_dsn(monkeypatch):
     monkeypatch.delenv("GEOID_DATABASE_URL", raising=False)
     assert dedup_vectors.main(["--check"]) == 2
+
+
+@pytest.mark.parametrize(
+    "dsn",
+    [
+        "postgresql+asyncpg://geoid:hunter2 x@127.0.0.1:1/geoid",
+        "postgresql://geoid:hunter2%zz@127.0.0.1:1/geoid",
+        "postgresql://geoid:hunter2%aa@127.0.0.1:1/geoid",
+        "postgresql://geoid:x@hunter2@db.invalid/geoid",
+        "host=db.invalid user=geoid password=hunter2",
+    ],
+    ids=["space", "bad-escape", "bad-byte", "raw-at", "key-value"],
+)
+@pytest.mark.parametrize("is_flag", [True, False], ids=["flag", "environment"])
+def test_cli_check_never_shows_the_password(monkeypatch, capsys, dsn, is_flag):
+    monkeypatch.setenv("GEOID_DATABASE_URL", "" if is_flag else dsn)
+    assert dedup_vectors.main(["--check", *(["--dsn", dsn] if is_flag else [])]) in (1, 2)
+    output = capsys.readouterr()
+    assert "hunter2" not in output.out + output.err
+
+
+@pytest.mark.parametrize(
+    ("dsn", "expected"),
+    [
+        ("postgresql+asyncpg://u:a b@/d?host=/cloudsql/x", {"password": "a b"}),
+        ("postgresql+asyncpg://u:p@h/d?ssl=require", {"password": "p", "sslmode": "require"}),
+        ("postgresql+asyncpg://u:pa#s?s@h/d", {"password": "pa#s?s", "host": "h"}),
+        ("postgresql+asyncpg://u:a&ssl=x@h/d", {"password": "a&ssl=x"}),
+        ("postgresql+asyncpg://u@h/d?password=a+b%2B", {"password": "a b+"}),
+        ("postgresql://u:a+b@h/d?password=c+d", {"password": "c+d"}),
+        ("host=h user=u password='a b'", {"password": "a b", "host": "h"}),
+    ],
+    ids=["space", "ssl", "raw-marks", "ssl-in-password", "plus", "plus-libpq", "key-value"],
+)
+def test_check_connects_with_the_given_settings(dsn, expected):
+    import psycopg
+
+    params = psycopg.conninfo.conninfo_to_dict(dedup_vectors.checked_psycopg_dsn(dsn))
+    assert expected.items() <= params.items()
 
 
 def test_cli_generate_needs_no_database(tmp_path):

@@ -53,6 +53,109 @@ def test_redact_leaves_passwordless_dsn_readable():
     assert "db.internal" in bootstrap_db._redact(dsn)
 
 
+@pytest.mark.parametrize(
+    "dsn",
+    [
+        "host=db user=postgres password='hunter2 hunter2'",
+        "host=db password = hunter2",
+        "host=db password=x hunter2",
+        "postgresql://postgres@db/postgres?password=hunter2",
+        "postgresql+asyncpg://geoid:x@db/geoid?sslpassword=hunter2",
+        "postgresql://geoid:x@hunter2@db/geoid",
+        "postgresql://geoid:x@hunter2:5@db:1/geoid",
+        "postgresql://geoid:hunter2@h1:1,h2:2/geoid",
+        "postgresql://postgres@db/postgres?password=x&=hunter2",
+        "postgresql://postgres@db/postgres?oauth_client_secret=hunter2",
+        "host=db user=postgres oauth_client_secret=hunter2",
+        "postgresql://db:5432/postgres?password=x@hunter2",
+        "postgresql://db:5432?password=x@hunter2",
+        "postgresql://db?password=hunter2@example",
+        "postgresql://postgres@db?password=hunter2@example",
+    ],
+)
+def test_redact_shows_no_part_of_a_password(dsn):
+    assert "hunter2" not in bootstrap_db._redact(dsn)
+
+
+@pytest.mark.parametrize(
+    "dsn",
+    [
+        "postgresql://postgres:hunter2%aa@db/postgres",
+        "host=db password=x hunter2",
+        "postgresql://postgres:x@hunter2@db/postgres",
+        "postgresql://postgres@db?password=hunter2@example",
+        "postgresql://db?password=hunter2@example",
+        "postgresql://postgres:x/hunter2@db/postgres",
+        "postgresql://db:5432/postgres?password=x@hunter2",
+        "postgresql://db:5432?password=x@hunter2",
+        "postgresql://postgres:x@y/hunter2@db",
+    ],
+)
+def test_unclear_admin_dsn_is_refused_without_its_text(dsn):
+    with pytest.raises(bootstrap_db.ConfigError) as raised:
+        bootstrap_db._resolve_admin_password(dsn)
+    assert "hunter2" not in str(raised.value)
+
+
+@pytest.mark.parametrize("address", ["x@hunter2@db", "hunter2@[broken"])
+def test_unclear_app_url_is_refused_without_its_text(address):
+    with pytest.raises(bootstrap_db.ConfigError, match="%40") as raised:
+        bootstrap_db._derive_app_url(f"postgresql+asyncpg://geoid:{address}/geoid", None)
+    assert "hunter2" not in str(raised.value)
+
+
+def test_app_url_with_raw_marks_in_its_password_is_accepted():
+    url = bootstrap_db._derive_app_url("postgresql+asyncpg://geoid:pa#s?s@db/geoid", None)[0]
+    params = bootstrap_db.psycopg.conninfo.conninfo_to_dict(bootstrap_db.psycopg_dsn(url))
+    assert params["password"] == "pa#s?s"
+
+
+@pytest.mark.parametrize(
+    "dsn",
+    [
+        "host=db user=postgres dbname='maintenance@region' password=hunter2",
+        "postgresql://postgres:hunter2@db/maintenance%40region",
+        "postgresql://db:5432/postgres?user=postgres&password=hunter2",
+        "postgresql://db?user=postgres&password=x%40hunter2",
+    ],
+)
+def test_clear_admin_dsn_is_accepted_and_shown_without_its_password(dsn):
+    assert bootstrap_db._resolve_admin_password(dsn) is None
+    assert "hunter2" not in bootstrap_db._redact(dsn)
+
+
+def test_app_password_reaches_psycopg_unchanged():
+    url = bootstrap_db._derive_app_url("postgresql://geoid:a%20b%2Bc%40d@db/geoid", None)[0]
+    params = bootstrap_db.psycopg.conninfo.conninfo_to_dict(bootstrap_db.psycopg_dsn(url))
+    assert params["password"] == "a b+c@d"
+
+
+def test_ssl_mode_reaches_psycopg_under_its_own_name():
+    url = bootstrap_db._derive_app_url("postgresql://geoid:pw@db/geoid?ssl=require", None)[0]
+    params = bootstrap_db.psycopg.conninfo.conninfo_to_dict(bootstrap_db.psycopg_dsn(url))
+    assert params["sslmode"] == "require"
+
+
+@pytest.mark.parametrize(
+    "query", ["database=other", "user=other", "password=hunter2&password=hunter3"]
+)
+def test_parameters_that_would_redirect_the_migrations_are_refused(query):
+    with pytest.raises(bootstrap_db.ConfigError, match="must not repeat") as excinfo:
+        bootstrap_db._derive_app_url(f"postgresql://geoid:pw@db/geoid?{query}", None)
+    assert "hunter" not in str(excinfo.value)
+
+
+def test_password_override_wins_over_one_in_the_query():
+    url = bootstrap_db._derive_app_url("postgresql://geoid@db/geoid?password=old", "new")[0]
+    assert url == "postgresql+asyncpg://geoid:new@db/geoid"
+
+
+def test_escaped_at_is_accepted_in_a_user_and_a_password():
+    url = "postgresql+asyncpg://app%40project.iam:hunter%402@db/geoid"
+    assert bootstrap_db._derive_app_url(url, None)[1:] == ("app@project.iam", "geoid")
+    assert "hunter" not in bootstrap_db._redact(url)
+
+
 # --- _derive_app_url ----------------------------------------------------------
 
 
@@ -99,7 +202,7 @@ def test_derive_app_url_rejects_garbage():
 
 
 def test_psycopg_dsn_strips_the_async_driver_and_keeps_credentials():
-    dsn = bootstrap_db._psycopg_dsn("postgresql+asyncpg://geoid:pw@host:5432/geoid")
+    dsn = bootstrap_db.psycopg_dsn("postgresql+asyncpg://geoid:pw@host:5432/geoid")
     assert dsn == "postgresql://geoid:pw@host:5432/geoid"
 
 
