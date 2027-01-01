@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
+from geoid.models import UQ_PLACE_EXTERNAL_ID
+
 # PostgreSQL SQLSTATEs the write path discriminates on.
 SQLSTATE_CHECK_VIOLATION = "23514"  # invalid / unsupported-type / empty geometry (DB CHECK)
 SQLSTATE_RESTRICT_VIOLATION = "23001"  # raised by the immutability trigger
@@ -39,10 +41,45 @@ SQLSTATE_NUMERIC_OUT_OF_RANGE = "22003"
 # and must stay loud, never be mislabelled as the client's geometry.
 GEOJSON_PARSE_SQLSTATES = frozenset({"XX000", "22023"})
 
+# program_limit_exceeded: among others, a B-tree entry over about 2.7 kB.
+SQLSTATE_PROGRAM_LIMIT_EXCEEDED = "54000"
+# PostgreSQL cannot build an index entry over 8191 bytes. An id shorter than this is never
+# the reason, because a stored value is compressed or kept as it is, never made longer.
+_MIN_UNINDEXABLE_BYTES = 8_000
+
 
 def sqlstate_of(exc: DBAPIError) -> str | None:
     """The SQLSTATE on a SQLAlchemy asyncpg error (``exc.orig.sqlstate``)."""
     return getattr(getattr(exc, "orig", None), "sqlstate", None)
+
+
+def is_external_id_too_long(exc: DBAPIError, external_id: str | None) -> bool:
+    """True if a place insert failed because ``external_id`` does not fit its index.
+
+    PostgreSQL names the index in the error, but above 8 kB it fails earlier, while
+    building the entry, and names nothing. The source routine identifies that failure in
+    every server language, and the length rules out the index on the creator's subject.
+    """
+    if external_id is None or sqlstate_of(exc) != SQLSTATE_PROGRAM_LIMIT_EXCEEDED:
+        return False
+    driver_error = getattr(exc.orig, "__cause__", None)
+    if getattr(driver_error, "constraint_name", None) == UQ_PLACE_EXTERNAL_ID:
+        return True
+    routine = getattr(driver_error, "server_source_function", None) or ""
+    return (
+        routine.startswith("index_form_tuple")
+        and len(external_id.encode()) >= _MIN_UNINDEXABLE_BYTES
+    )
+
+
+def is_unencodable_text(exc: DBAPIError) -> bool:
+    """True if the driver could not encode a string as UTF-8 (a lone surrogate)."""
+    cause: BaseException | None = exc.orig
+    while cause is not None:
+        if isinstance(cause, UnicodeEncodeError):
+            return True
+        cause = cause.__cause__
+    return False
 
 
 def pg_fields(exc: IntegrityError) -> tuple[str | None, str | None]:

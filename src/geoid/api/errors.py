@@ -13,6 +13,8 @@ Constraint→HTTP mapping (DB is the source of truth; switch on constraint_name)
     latitude outside the CRS area of use    -> 422 naming the latitude span (ADR-012)
     immutability (restrict_violation)       -> 409
     NUL byte in an input string (22021)     -> 422 "invalid characters in input (NUL)"
+    lone surrogate in an input string       -> 422 "... (not valid UTF-8)"
+    external_id too long for its index      -> 422 (54000; classified by the service)
     connection slots exhausted (53300)      -> 503 + Retry-After
     connection pool checkout timeout        -> 503 + Retry-After
 """
@@ -20,9 +22,14 @@ Constraint→HTTP mapping (DB is the source of truth; switch on constraint_name)
 from __future__ import annotations
 
 import logging
+import math
+from typing import Any
 
 from asyncpg.exceptions import TooManyConnectionsError
 from fastapi import FastAPI, Request, status
+from fastapi.encoders import jsonable_encoder
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.exc import TimeoutError as PoolTimeoutError
@@ -38,6 +45,7 @@ from geoid.repositories._pg_errors import (
     SQLSTATE_CHARACTER_NOT_IN_REPERTOIRE,
     SQLSTATE_CHECK_VIOLATION,
     SQLSTATE_RESTRICT_VIOLATION,
+    is_unencodable_text,
     pg_fields,
     sqlstate_of,
 )
@@ -46,6 +54,7 @@ from geoid.services.exceptions import (
     BulkLimitExceededError,
     CollectionForbiddenError,
     CollectionNotFoundError,
+    ExternalIdTooLongError,
     GeometryInvalidError,
     GrantNotFoundError,
     LastOwnerGuardError,
@@ -77,7 +86,35 @@ def _retry_later() -> JSONResponse:
     return response
 
 
+def _json_safe(value: Any) -> Any:
+    """Replace the values JSON cannot carry (NaN, infinities, lone surrogates) by text."""
+    if isinstance(value, dict):
+        return {_json_safe(key): _json_safe(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_json_safe(item) for item in value]
+    if isinstance(value, str):
+        return value.encode("utf-8", "backslashreplace").decode("utf-8")
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)
+    return value
+
+
 def register_exception_handlers(app: FastAPI) -> None:
+    @app.exception_handler(RequestValidationError)
+    async def _request_validation(request: Request, exc: RequestValidationError) -> JSONResponse:
+        try:
+            return await request_validation_exception_handler(request, exc)
+        except ValueError:
+            # The error echoes the input, and this input does not fit in a JSON body.
+            errors = jsonable_encoder(
+                exc.errors(),
+                custom_encoder={bytes: lambda raw: raw.decode("utf-8", "backslashreplace")},
+            )
+            return JSONResponse(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                content={"detail": _json_safe(errors)},
+            )
+
     @app.exception_handler(CollectionNotFoundError)
     async def _collection_not_found(_: Request, exc: CollectionNotFoundError) -> JSONResponse:
         return _error(status.HTTP_404_NOT_FOUND, str(exc), collection=exc.slug)
@@ -95,6 +132,10 @@ def register_exception_handlers(app: FastAPI) -> None:
     @app.exception_handler(BulkLimitExceededError)
     async def _bulk_limit_exceeded(_: Request, exc: BulkLimitExceededError) -> JSONResponse:
         return _error(status.HTTP_413_CONTENT_TOO_LARGE, str(exc), count=exc.count, limit=exc.limit)
+
+    @app.exception_handler(ExternalIdTooLongError)
+    async def _external_id_too_long(_: Request, exc: ExternalIdTooLongError) -> JSONResponse:
+        return _error(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc))
 
     @app.exception_handler(GeometryInvalidError)
     async def _geometry_invalid(_: Request, exc: GeometryInvalidError) -> JSONResponse:
@@ -234,6 +275,11 @@ def register_exception_handlers(app: FastAPI) -> None:
             return _error(
                 status.HTTP_422_UNPROCESSABLE_CONTENT,
                 "invalid characters in input (NUL)",
+            )
+        if is_unencodable_text(exc):
+            return _error(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                "invalid characters in input (not valid UTF-8)",
             )
         # Anything else keeps the loud-500 posture: re-raise so
         # ServerErrorMiddleware logs the traceback.

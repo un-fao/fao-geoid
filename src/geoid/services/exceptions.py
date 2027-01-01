@@ -23,6 +23,13 @@ class GeometryInvalidError(GeoidServiceError):
         super().__init__(reason)
 
 
+class ExternalIdTooLongError(GeoidServiceError):
+    """The external_id does not fit in the collection's unique index."""
+
+    def __init__(self) -> None:
+        super().__init__("external_id is too long for this collection")
+
+
 class AnonymousWriteForbiddenError(GeoidServiceError):
     """Anonymous POST to a collection that is not ``public_write``."""
 
