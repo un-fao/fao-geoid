@@ -24,8 +24,6 @@ class SupportsGeoInterface(Protocol):
 GeometryLike: TypeAlias = Mapping[str, Any] | SupportsGeoInterface | str
 ManyGeometries: TypeAlias = Iterable[GeometryLike] | Mapping[str, Any] | SupportsGeoInterface
 
-FeatureId: TypeAlias = str | int
-
 TWO_D_ONLY_MESSAGE = (
     "3D (Z) coordinates are not supported: GeoID is 2D-only "
     "(strip the altitude/elevation ordinate and resubmit)"
@@ -34,7 +32,6 @@ MEASURED_MESSAGE = (
     "measured (M) coordinates are not supported: GeoID is 2D-only "
     "(resubmit the XY coordinates only)"
 )
-_GEOMETRY_EXTRA_HINT = "pip install 'fao-geoid[geometry]'"
 
 
 def split_feature(value: GeometryLike) -> tuple[Mapping[str, Any] | str, object]:
@@ -65,7 +62,7 @@ def split_feature(value: GeometryLike) -> tuple[Mapping[str, Any] | str, object]
     return geometry, value.get("id")
 
 
-def check_feature_id(raw: object) -> FeatureId | None:
+def check_feature_id(raw: object) -> str | int | None:
     """A Feature id is a string or a non-bool integer; ``None`` means absent."""
     if raw is None or isinstance(raw, str):
         return raw
@@ -189,7 +186,7 @@ def _shapely() -> Any:
         import shapely.geometry
     except ImportError as exc:
         raise ImportError(
-            f"WKT input and check_valid=True need shapely: {_GEOMETRY_EXTRA_HINT}"
+            "WKT input and check_valid=True need shapely: pip install 'fao-geoid[geometry]'"
         ) from exc
     return shapely
 
@@ -207,11 +204,12 @@ def _check_wkt_text(raw: str) -> None:
     """Reject WKT that GEOS would silently misread, from the text alone.
 
     GEOS matches type names by prefix (``POINTS`` reads as ``POINT``) and stops at a
-    NUL. Before 3.12 it also infers XY for a point whose third ordinate is NaN (so a
-    Z or M dimension can vanish) and ignores text after the first geometry. Checking
-    the text needs none of GEOS's or shapely's version-dependent behaviour. EMPTY
-    is rejected outright: no empty geometry is accepted, and older shapely cannot
-    map one.
+    NUL. It can also infer XY for a point whose third ordinate is NaN, so a Z or M
+    dimension vanishes: before 3.12 for every type, and in 3.13 still for a MULTIPOINT
+    without inner parentheses. Before 3.12 it ignores text after the first geometry.
+    Checking the text needs none of GEOS's or shapely's version-dependent behaviour.
+    EMPTY is rejected outright: no empty geometry is accepted, and shapely 2.1 cannot
+    map a MULTIPOINT with an empty member.
     """
     if not raw.isascii():
         raise InvalidGeometryError("invalid WKT geometry: the text must be ASCII")

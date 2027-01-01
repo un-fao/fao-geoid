@@ -27,7 +27,7 @@ class InvalidGeometryError(GeoIDError, ValueError):
 
 
 class APIError(GeoIDError):
-    """The API answered with an error status.
+    """The API answered with an error status, or with a success reply the client cannot use.
 
     In a ``_many`` call, ``offset`` is the input position of the failed chunk's
     first item and ``partial`` the merged result of the chunks before it, which

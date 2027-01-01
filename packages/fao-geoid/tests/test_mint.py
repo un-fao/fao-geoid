@@ -210,7 +210,7 @@ def test_mint_many_coerce_puts_none_at_invalid_positions():
 
 @pytest.mark.parametrize("values", ["POINT (1 2)", UNIT_SQUARE, _GeoInterface(UNIT_SQUARE), 7])
 def test_mint_many_rejects_a_single_input(values):
-    with pytest.raises(TypeError):
+    with pytest.raises(TypeError, match="expected an iterable"):
         mint_many(values)
 
 
