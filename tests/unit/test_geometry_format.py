@@ -11,6 +11,7 @@ import time
 
 import pytest
 
+from accept_cases import ACCEPT_CASES
 from geoid.domain.geometry_format import (
     GeometryFormat,
     _check_wkt_text,
@@ -252,3 +253,18 @@ def test_negotiate_format_unknown_accept_defaults_to_geojson():
     # An Accept header naming no supported media type falls back to the default
     # encoding rather than erroring — only an explicit unknown ?f= is a 400.
     assert negotiate_format(None, "application/weird") is GeometryFormat.GEOJSON
+
+
+@pytest.mark.parametrize(("accept", "expected"), ACCEPT_CASES)
+def test_negotiate_format_ranks_json_against_text_plain(accept, expected):
+    assert negotiate_format(None, accept) == expected
+    # An explicit format wins over every header.
+    assert negotiate_format("wkt", accept) is GeometryFormat.WKT
+    assert negotiate_format("geojson", accept) is GeometryFormat.GEOJSON
+
+
+def test_negotiate_format_reads_a_hostile_accept_header_in_linear_time():
+    started = time.perf_counter()
+    for filler in (",", ";", '"', '\\"', "text/plain,", "a;q=0.5,"):
+        negotiate_format(None, "text/plain," + filler * 50_000)
+    assert time.perf_counter() - started < 5

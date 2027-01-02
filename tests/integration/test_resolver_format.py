@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import pytest
 
+from accept_cases import ACCEPT_CASES
+
 pytestmark = pytest.mark.integration
 
 
@@ -128,6 +130,52 @@ async def test_external_id_resolver_negotiates_wkt(client, ext_collection, unit_
     # And the default stays GeoJSON.
     default = await client.get(f"/collections/{ext_collection}/external/ext-wkt")
     assert default.headers["content-type"].startswith("application/geo+json")
+
+
+async def test_accept_header_ranking_on_both_resolvers(client, ext_collection, unit_square_ccw):
+    feature = dict(unit_square_ccw, id="ext-accept")
+    minted = await client.post(f"/collections/{ext_collection}/items", json=feature)
+    assert minted.status_code == 201
+
+    async def answer(path, lines=()):
+        request = client.build_request("GET", path)
+        del request.headers["Accept"]  # httpx adds its own */*
+        request.headers = type(request.headers)(
+            [*request.headers.raw, *((b"accept", line.encode("latin-1")) for line in lines)]
+        )
+        resp = await client.send(request)
+        return resp.status_code, resp.headers["content-type"], resp.headers.get("link"), resp.text
+
+    for path in (
+        f"/{minted.json()['geoid']}",
+        f"/collections/{ext_collection}/external/ext-accept",
+    ):
+        by_format = {fmt: await answer(f"{path}?format={fmt}") for fmt in ("geojson", "wkt")}
+        assert by_format["geojson"][:2] == (200, "application/geo+json")
+        assert by_format["wkt"][0] == 200
+        assert by_format["wkt"][1].startswith("text/plain")
+        assert await answer(path) == by_format["geojson"]
+
+        for accept, expected in ACCEPT_CASES:
+            assert await answer(path, [accept]) == by_format[expected], (path, accept)
+
+        # With several Accept lines only the first is read.
+        for lines, expected in (
+            (["text/plain", "application/json"], "wkt"),
+            (["text/plain;q=0.5", "application/json"], "wkt"),
+            (["application/json", "text/plain"], "geojson"),
+            (["*/*", "text/plain"], "geojson"),
+            (["application/json, text/plain", "text/plain"], "geojson"),
+            (["text/plain, application/json", "application/json"], "wkt"),
+        ):
+            assert await answer(path, lines) == by_format[expected], (path, lines)
+
+        # A query parameter wins over the header.
+        for param in ("format", "f"):
+            wkt = await answer(f"{path}?{param}=wkt", ["application/json, text/plain;q=0"])
+            assert wkt == by_format["wkt"]
+            geojson = await answer(f"{path}?{param}=geojson", ["text/plain"])
+            assert geojson == by_format["geojson"]
 
 
 async def test_format_advertised_in_openapi_not_f(client):

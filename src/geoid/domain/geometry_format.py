@@ -198,14 +198,51 @@ def encode_geometry(geojson_geometry: dict, fmt: GeometryFormat) -> str | dict:
     return _REGISTRY[fmt].encode(geojson_geometry)
 
 
+_QUOTED = re.compile(r'"(?:\\.|[^"\\])*("?)')
+_TOKEN = r"[!#$%&'*+.^_`|~0-9a-z-]+"
+_MEDIA_RANGE = re.compile(f"{_TOKEN}/{_TOKEN}")
+_PARAMETER = re.compile(f'{_TOKEN}=({_TOKEN}|"")')
+_WEIGHT = re.compile(r"q=(0(\.[0-9]{0,3})?|1(\.0{0,3})?)")
+
+
+def _ranks_json_first(accept: str) -> bool:
+    """Whether a lower-cased ``Accept`` refuses ``text/plain`` or prefers a JSON type to it.
+
+    The higher weight wins, then the earlier entry. A malformed entry settles nothing.
+    """
+    json_rank = text_rank = not_named = (-1.0, 0)
+    # The closing quote is optional to keep the match linear; without it, a lone quote stays
+    # and makes the entry malformed.
+    unquoted = _QUOTED.sub(lambda match: '"' + match[1], accept)
+    for position, entry in enumerate(unquoted.split(",")):
+        if not entry.strip(" \t"):
+            continue
+        media_type, *params = (part.strip(" \t") for part in entry.split(";"))
+        params = [p for p in params if p]
+        weights = [p for p in params if p.startswith("q=")] or ["q=1"]
+        if (
+            not _MEDIA_RANGE.fullmatch(media_type)
+            or not all(_PARAMETER.fullmatch(p) for p in params)
+            or len(weights) > 1
+            or not _WEIGHT.fullmatch(weights[0])
+        ):
+            return False
+        rank = (float(weights[0][2:]), -position)
+        if media_type in ("application/json", GEOJSON_MEDIA_TYPE):
+            json_rank = max(json_rank, rank)
+        elif media_type == WKT_MEDIA_TYPE:
+            text_rank = max(text_rank, rank)
+    return text_rank[0] == 0 or json_rank > text_rank > not_named
+
+
 def negotiate_format(f_param: str | None, accept_header: str | None) -> GeometryFormat:
     """Resolve the output format OGC-style: ``?f=`` wins, else ``Accept``, else GeoJSON.
 
     An explicit ``?f=`` overrides the ``Accept`` header (OGC API – Common §8.7);
     an unknown ``?f=`` value raises ``ValueError`` (the router maps it to 400,
     matching the project's closed-contract handling of bad query params). With no
-    ``f``, a ``text/plain`` substring in ``Accept`` selects WKT; otherwise GeoJSON,
-    the default encoding.
+    ``f``, a ``text/plain`` substring in ``Accept`` selects WKT unless the header ranks
+    JSON first (``_ranks_json_first``); otherwise GeoJSON, the default encoding.
     """
     if f_param is not None:
         try:
@@ -213,6 +250,7 @@ def negotiate_format(f_param: str | None, accept_header: str | None) -> Geometry
         except ValueError as exc:
             supported = ", ".join(fmt.value for fmt in GeometryFormat)
             raise ValueError(f"unknown format '{f_param}'; supported: {supported}") from exc
-    if accept_header and WKT_MEDIA_TYPE in accept_header.lower():
+    accept = (accept_header or "").lower()
+    if WKT_MEDIA_TYPE in accept and not _ranks_json_first(accept):
         return GeometryFormat.WKT
     return GeometryFormat.GEOJSON
