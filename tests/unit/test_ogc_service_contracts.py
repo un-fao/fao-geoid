@@ -41,7 +41,7 @@ def _settings(**overrides) -> Settings:
 
 
 def test_build_feature_self_link_is_the_resolver():
-    feature = ogc_service.build_feature(_settings(), _item_row())
+    feature = ogc_service.build_feature(_settings(), _item_row(), full=True)
     self_link = next(link for link in feature.links if link.rel == "self")
     assert self_link.href.endswith("/019e0000-0000-7000-8000-000000000001")
     assert "/items/" not in self_link.href
@@ -55,16 +55,11 @@ def _wkt_alternate(links) -> object | None:
 
 
 def test_build_feature_advertises_wkt_alternate():
-    feature = ogc_service.build_feature(_settings(), _item_row())
+    feature = ogc_service.build_feature(_settings(), _item_row(), full=True)
     alt = _wkt_alternate(feature.links)
     assert alt is not None
     assert alt.href.endswith("/019e0000-0000-7000-8000-000000000001?f=wkt")
     assert alt.title == "WKT"
-
-
-def test_feature_to_wkt_returns_valid_wkt():
-    feature = ogc_service.build_feature(_settings(), _item_row())
-    assert ogc_service.feature_to_wkt(feature) == "POLYGON ((10 10, 11 10, 11 11, 10 11, 10 10))"
 
 
 # --- the masked (non-member) feature body: bare minimum, nothing else ----------
@@ -96,23 +91,14 @@ def test_masked_feature_links_are_exactly_self_and_wkt_alternate():
     assert _wkt_alternate(feature.links) is not None
 
 
-def test_masked_feature_keeps_the_bare_geometry():
-    feature = ogc_service.build_feature(_settings(), _rich_row(), full=False)
-    assert feature.geometry is not None
-    assert ogc_service.feature_to_wkt(feature).startswith("POLYGON")
-
-
-def test_full_feature_is_byte_identical_to_the_default():
-    settings = _settings()
-    default = ogc_service.build_feature(settings, _rich_row())
-    explicit = ogc_service.build_feature(settings, _rich_row(), full=True)
-    assert default == explicit
-    assert default.properties["external_id"] == "ext-9"
-    assert default.properties["_geoid_provenance"]["created_by"] == "kc-1"
+@pytest.mark.parametrize("full", [False, True])
+def test_feature_to_wkt_is_the_bare_geometry(full):
+    feature = ogc_service.build_feature(_settings(), _rich_row(), full=full)
+    assert ogc_service.feature_to_wkt(feature) == "POLYGON ((10 10, 11 10, 11 11, 10 11, 10 10))"
 
 
 def test_full_feature_properties_are_only_server_metadata():
-    feature = ogc_service.build_feature(_settings(), _rich_row())
+    feature = ogc_service.build_feature(_settings(), _rich_row(), full=True)
     assert set(feature.properties) == {
         "geoid",
         "uri",
@@ -121,6 +107,7 @@ def test_full_feature_properties_are_only_server_metadata():
         "originating_instance",
         "_geoid_provenance",
     }
+    assert feature.properties["external_id"] == "ext-9"
     assert feature.properties["_geoid_provenance"] == {
         "schema": "geoid-prov/0.2",
         "created_by": "kc-1",
@@ -129,7 +116,7 @@ def test_full_feature_properties_are_only_server_metadata():
 
 
 def test_json_null_provenance_is_shown_as_an_empty_object():
-    feature = ogc_service.build_feature(_settings(), {**_rich_row(), "provenance": None})
+    feature = ogc_service.build_feature(_settings(), {**_rich_row(), "provenance": None}, full=True)
     assert feature.properties["_geoid_provenance"] == {}
 
 

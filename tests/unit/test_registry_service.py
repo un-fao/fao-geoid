@@ -1,12 +1,8 @@
-"""Unit tests for registry_service error-handling branches (no DB, no Docker).
-
-Covers the two "should not happen" paths hardened in the review:
-- a dedup loser whose incumbent collection never materialises → RegistryConsistencyError
-- an unrecognised integrity constraint in bulk → an honest ``internal_error`` reject
-"""
+"""Unit tests for registry_service error-handling branches (no DB, no Docker)."""
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import sys
 import uuid
@@ -25,7 +21,7 @@ from geoid.models import (
 )
 from geoid.repositories import place_repo
 from geoid.repositories.place_repo import InsertResult
-from geoid.schemas.place import PlaceCreate
+from geoid.schemas.place import BulkReport, MintResponse, PlaceCreate
 from geoid.services import registry_service
 from geoid.services.exceptions import (
     GeometryInvalidError,
@@ -46,33 +42,7 @@ _SQUARE = {
 }
 
 
-async def test_create_place_raises_registry_consistency_when_incumbent_missing(monkeypatch):
-    # Force the drift: insert_place reports a dedup loser (created=False) whose
-    # incumbent collection slug never resolved (None). create_place must raise the
-    # structured RegistryConsistencyError carrying the geoid rather than return a
-    # 201 whose geoid does not resolve.
-    drift_geoid = uuid.uuid4()
-
-    async def _drift(*args, **kwargs):
-        return InsertResult(geoid=drift_geoid, created=False, collection_slug=None)
-
-    monkeypatch.setattr(place_repo, "insert_place", _drift)
-
-    feature = PlaceCreate.model_validate(_SQUARE)
-    collection = Collection(id=uuid.uuid4(), catalog_id=uuid.uuid4(), slug="x", public_write=True)
-
-    with pytest.raises(RegistryConsistencyError) as exc_info:
-        await registry_service.create_place(
-            None,  # session is unused once insert_place is faked
-            settings=Settings(),
-            principal=ADMIN,
-            collection=collection,
-            feature=feature,
-        )
-    assert exc_info.value.geoid == drift_geoid
-
-
-# --- DBAPIError sqlstate discrimination (H2): only known ST_GeomFromGeoJSON ----
+# --- DBAPIError sqlstate discrimination: only known ST_GeomFromGeoJSON ----
 # parse states become the client-facing 422; anything else stays loud.
 
 
@@ -95,18 +65,33 @@ class _FakeSession:
         pass
 
     def begin_nested(self):
-        class _Nested:
-            async def __aenter__(self_inner):
-                return None
-
-            async def __aexit__(self_inner, *exc):
-                return False
-
-        return _Nested()
+        return contextlib.nullcontext()
 
 
 def _collection() -> Collection:
     return Collection(id=uuid.uuid4(), catalog_id=uuid.uuid4(), slug="x", public_write=True)
+
+
+async def _create(session: _FakeSession | None = None) -> MintResponse:
+    return await registry_service.create_place(
+        session or _FakeSession(),
+        settings=Settings(),
+        principal=ADMIN,
+        collection=_collection(),
+        feature=PlaceCreate.model_validate(_SQUARE),
+    )
+
+
+async def _bulk(*features, **settings) -> BulkReport:
+    return await registry_service.create_places_bulk(
+        _FakeSession(),
+        settings=Settings(**settings),
+        principal=Principal(subject="private-subject", is_admin=True, email="a@private.org"),
+        collection=Collection(
+            id=uuid.uuid4(), catalog_id=uuid.uuid4(), slug="private-slug", public_write=True
+        ),
+        features=list(features),
+    )
 
 
 def _raise_dbapi(sqlstate: str):
@@ -121,13 +106,7 @@ async def test_unknown_dbapi_sqlstate_reraises_instead_of_422(monkeypatch):
     # be masked as the client's "unparseable GeoJSON": re-raise for a loud 500.
     monkeypatch.setattr(place_repo, "insert_place", _raise_dbapi("42883"))
     with pytest.raises(DBAPIError):
-        await registry_service.create_place(
-            _FakeSession(),
-            settings=Settings(),
-            principal=ADMIN,
-            collection=_collection(),
-            feature=PlaceCreate.model_validate(_SQUARE),
-        )
+        await _create()
 
 
 async def test_geojson_parse_sqlstate_maps_to_geometry_invalid(monkeypatch):
@@ -135,47 +114,24 @@ async def test_geojson_parse_sqlstate_maps_to_geometry_invalid(monkeypatch):
     monkeypatch.setattr(place_repo, "insert_place", _raise_dbapi("XX000"))
     session = _FakeSession()
     with pytest.raises(GeometryInvalidError):
-        await registry_service.create_place(
-            session,
-            settings=Settings(),
-            principal=ADMIN,
-            collection=_collection(),
-            feature=PlaceCreate.model_validate(_SQUARE),
-        )
+        await _create(session)
     assert session.rolled_back is True
 
 
 async def test_bulk_unknown_dbapi_sqlstate_aborts_the_batch(monkeypatch):
-    # In bulk, a programming/schema failure must abort the whole batch loudly — a
-    # mislabelled per-feature invalid_geometry would hide a server-side outage.
     monkeypatch.setattr(place_repo, "insert_place", _raise_dbapi("42883"))
     with pytest.raises(DBAPIError):
-        await registry_service.create_places_bulk(
-            _FakeSession(),
-            settings=Settings(),
-            principal=ADMIN,
-            collection=_collection(),
-            features=[_SQUARE],
-        )
+        await _bulk(_SQUARE)
 
 
 async def test_bulk_geojson_parse_sqlstate_rejects_the_row(monkeypatch):
     monkeypatch.setattr(place_repo, "insert_place", _raise_dbapi("22023"))
-    report = await registry_service.create_places_bulk(
-        _FakeSession(),
-        settings=Settings(),
-        principal=ADMIN,
-        collection=_collection(),
-        features=[_SQUARE],
-    )
+    report = await _bulk(_SQUARE)
     assert report.summary.rejected == 1
     assert report.rejected[0].reason == "invalid_geometry"
 
 
 # --- registry unique-index race: one retry converges on the idempotent result ----
-# The arbiter CTE names only the geom_hash UNIQUE; an identical-geometry loser can
-# trip the registry PK instead. The 23505 fires only after the winner commits, so
-# a single retry must recover the incumbent geoid.
 
 
 def _unique_violation(constraint: str) -> IntegrityError:
@@ -211,13 +167,7 @@ async def test_create_place_retries_once_after_losing_registry_race(monkeypatch,
     monkeypatch.setattr(place_repo, "insert_place", insert)
     session = _FakeSession()
 
-    result = await registry_service.create_place(
-        session,
-        settings=Settings(),
-        principal=ADMIN,
-        collection=_collection(),
-        feature=PlaceCreate.model_validate(_SQUARE),
-    )
+    result = await _create(session)
 
     assert calls["n"] == 2
     assert session.rolled_back is True
@@ -229,13 +179,7 @@ async def test_create_place_does_not_retry_external_id_conflict(monkeypatch):
     monkeypatch.setattr(place_repo, "insert_place", insert)
 
     with pytest.raises(IntegrityError):
-        await registry_service.create_place(
-            _FakeSession(),
-            settings=Settings(),
-            principal=ADMIN,
-            collection=_collection(),
-            feature=PlaceCreate.model_validate(_SQUARE),
-        )
+        await _create()
     assert calls["n"] == 1
 
 
@@ -245,13 +189,7 @@ async def test_bulk_retries_registry_race_and_accepts_the_incumbent(monkeypatch,
     insert, calls = _raise_once_then_loser(constraint, incumbent)
     monkeypatch.setattr(place_repo, "insert_place", insert)
 
-    report = await registry_service.create_places_bulk(
-        _FakeSession(),
-        settings=Settings(),
-        principal=ADMIN,
-        collection=_collection(),
-        features=[_SQUARE],
-    )
+    report = await _bulk(_SQUARE)
 
     assert calls["n"] == 2
     assert report.summary.accepted == 1
@@ -270,13 +208,7 @@ async def test_bulk_second_race_loss_falls_back_to_geoid_conflict_reject(monkeyp
 
     monkeypatch.setattr(place_repo, "insert_place", _always_race)
 
-    report = await registry_service.create_places_bulk(
-        _FakeSession(),
-        settings=Settings(),
-        principal=ADMIN,
-        collection=_collection(),
-        features=[_SQUARE],
-    )
+    report = await _bulk(_SQUARE)
 
     assert calls["n"] == 2
     assert report.rejected[0].reason == "geoid_conflict"
@@ -310,28 +242,9 @@ async def test_dedup_loser_returns_the_incumbent_geoid_like_a_first_mint(monkeyp
     assert "collection" not in result.model_dump()
 
 
-async def test_bulk_dedup_loser_is_accepted_not_rejected(monkeypatch):
-    incumbent = InsertResult(geoid=uuid.uuid4(), created=False, collection_slug="somewhere-private")
-
-    async def _loser(*args, **kwargs):
-        return incumbent
-
-    monkeypatch.setattr(place_repo, "insert_place", _loser)
-
-    report = await registry_service.create_places_bulk(
-        _FakeSession(),
-        settings=Settings(),
-        principal=Principal.anonymous(),
-        collection=_collection(),
-        features=[_SQUARE, _SQUARE],
-    )
-
-    assert report.summary.accepted == 2
-    assert report.summary.rejected == 0
-    assert [row.geoid for row in report.accepted] == [str(incumbent.geoid)] * 2
-
-
-async def test_bulk_dedup_loser_without_incumbent_aborts_the_batch(monkeypatch):
+@pytest.mark.parametrize("upload", [_create, lambda: _bulk(_SQUARE)], ids=["single", "bulk"])
+async def test_dedup_loser_without_incumbent_raises_registry_consistency(monkeypatch, upload):
+    # A 201 whose geoid does not resolve would be worse than an error.
     drift_geoid = uuid.uuid4()
 
     async def _drift(*args, **kwargs):
@@ -339,24 +252,16 @@ async def test_bulk_dedup_loser_without_incumbent_aborts_the_batch(monkeypatch):
 
     monkeypatch.setattr(place_repo, "insert_place", _drift)
 
-    with pytest.raises(RegistryConsistencyError):
-        await registry_service.create_places_bulk(
-            _FakeSession(),
-            settings=Settings(),
-            principal=ADMIN,
-            collection=_collection(),
-            features=[_SQUARE],
-        )
+    with pytest.raises(RegistryConsistencyError) as exc_info:
+        await upload()
+    assert exc_info.value.geoid == drift_geoid
 
 
-async def test_classify_integrity_unknown_constraint_is_internal_error(monkeypatch):
+async def test_classify_integrity_unknown_constraint_is_internal_error():
     # An unrecognised constraint must surface honestly as internal_error (and be
     # logged), NOT be mislabelled invalid_geometry. The fallthrough never touches the
     # session, so None is safe here.
-    monkeypatch.setattr(
-        registry_service, "pg_fields", lambda exc: ("some_unexpected_constraint", "99999")
-    )
-    exc = IntegrityError("INSERT ...", {}, Exception("boom"))
+    exc = _unique_violation("some_unexpected_constraint")
 
     rejected = await registry_service._classify_integrity(
         None, index=3, external_id="ext-9", geojson="{}", exc=exc
@@ -373,18 +278,6 @@ async def test_classify_integrity_unknown_constraint_is_internal_error(monkeypat
 
 async def _accept(*args, **kwargs):
     return InsertResult(geoid=uuid.uuid4(), created=True)
-
-
-async def _bulk(*features, **settings):
-    return await registry_service.create_places_bulk(
-        _FakeSession(),
-        settings=Settings(**settings),
-        principal=Principal(subject="private-subject", is_admin=True, email="a@private.org"),
-        collection=Collection(
-            id=uuid.uuid4(), catalog_id=uuid.uuid4(), slug="private-slug", public_write=True
-        ),
-        features=list(features),
-    )
 
 
 async def test_bulk_upload_logs_one_line_with_counts_and_times_only(monkeypatch, caplog):

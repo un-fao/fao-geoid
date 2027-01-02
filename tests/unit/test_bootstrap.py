@@ -1,4 +1,4 @@
-"""Unit: startup bootstrap tolerates the concurrent cold-start create race (L11).
+"""Unit: startup bootstrap tolerates the concurrent cold-start create race.
 
 Two instances cold-starting together can both see the public collection missing
 and race the create; the loser's IntegrityError must roll back and adopt the

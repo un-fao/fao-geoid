@@ -120,7 +120,7 @@ def _resolver_links(settings: Settings, geoid: uuid.UUID) -> list[Link]:
     ]
 
 
-def build_feature(settings: Settings, row: dict[str, Any], *, full: bool = True) -> FeatureModel:
+def build_feature(settings: Settings, row: dict[str, Any], *, full: bool) -> FeatureModel:
     """Assemble an OGC feature from a place read row.
 
     ``full=False`` is the masked, non-member body (metadata visibility is

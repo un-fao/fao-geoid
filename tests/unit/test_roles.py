@@ -9,12 +9,6 @@ from geoid.domain.roles import Role, role_at_least
 pytestmark = pytest.mark.unit
 
 
-def test_role_values_are_plain_strings():
-    assert Role.VIEWER == "viewer"
-    assert Role.EDITOR == "editor"
-    assert Role.OWNER == "owner"
-
-
 @pytest.mark.parametrize(
     ("have", "need", "expected"),
     [

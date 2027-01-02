@@ -40,18 +40,11 @@ class _FakeSession:
         return await self._execute(statement)
 
 
-def _fake_sessionmaker(execute):
-    def sessionmaker():
-        return _FakeSession(execute)
-
-    return sessionmaker
-
-
 async def _request_health(monkeypatch, execute):
     from geoid.api import health
     from geoid.main import create_app
 
-    monkeypatch.setattr(health, "get_sessionmaker", lambda: _fake_sessionmaker(execute))
+    monkeypatch.setattr(health, "get_sessionmaker", lambda: lambda: _FakeSession(execute))
     transport = ASGITransport(app=create_app())
     async with AsyncClient(transport=transport, base_url="http://testserver") as client:
         return await client.get("/health")
@@ -72,57 +65,20 @@ async def test_health_ok_reports_db_up(monkeypatch):
     }
 
 
-async def test_health_db_down_returns_503(monkeypatch):
-    async def execute(statement):
-        raise OperationalError("SELECT 1", None, OSError("connection refused to localhost"))
-
-    response = await _request_health(monkeypatch, execute)
-
-    assert response.status_code == 503
-    body = response.json()
-    assert body["status"] == "unavailable"
-    assert body["db"] == "down"
-    assert body["detail"] == "OperationalError"
-    # The error class name only — never the message, which can embed host/user/DSN.
-    assert "localhost" not in response.text
-    # Unreachable DB: no expected recovery time to advertise.
-    assert "Retry-After" not in response.headers
-
-
-async def test_health_pool_timeout_returns_503(monkeypatch):
-    async def execute(statement):
-        raise SQLAlchemyTimeoutError("pool checkout timed out")
-
-    response = await _request_health(monkeypatch, execute)
-
-    assert response.status_code == 503
-    body = response.json()
-    assert body["db"] == "down"
-    assert body["detail"] == "TimeoutError"
-    assert response.headers["Retry-After"] == "5"
-
-
-async def test_health_too_many_connections_returns_health_body_503(monkeypatch):
-    async def execute(statement):
-        raise TooManyConnectionsError(
-            "remaining connection slots are reserved for roles with the SUPERUSER attribute"
-        )
-
-    response = await _request_health(monkeypatch, execute)
-
-    assert response.status_code == 503
-    assert response.json() == {
-        "status": "unavailable",
-        "db": "down",
-        "version": __version__,
-        "detail": "TooManyConnectionsError",
-    }
-    assert response.headers["Retry-After"] == "5"
-
-
 @pytest.mark.parametrize(
     ("exc", "detail", "retry_after"),
     [
+        (
+            OperationalError("SELECT 1", None, OSError("connection refused to localhost")),
+            "OperationalError",
+            None,
+        ),
+        (SQLAlchemyTimeoutError("pool checkout timed out"), "TimeoutError", "5"),
+        (
+            TooManyConnectionsError("remaining connection slots are reserved"),
+            "TooManyConnectionsError",
+            "5",
+        ),
         (
             CannotConnectNowError("the database system is starting up"),
             "CannotConnectNowError",
@@ -137,15 +93,23 @@ async def test_health_too_many_connections_returns_health_body_503(monkeypatch):
             None,
         ),
     ],
-    ids=["starting-up", "shut-down-while-connecting", "shut-down-mid-probe"],
+    ids=[
+        "down",
+        "pool-timeout",
+        "too-many-connections",
+        "starting-up",
+        "shut-down-while-connecting",
+        "shut-down-mid-probe",
+    ],
 )
-async def test_health_restarting_db_returns_health_body_503(monkeypatch, exc, detail, retry_after):
+async def test_health_db_error_returns_health_body_503(monkeypatch, exc, detail, retry_after):
     async def execute(statement):
         raise exc
 
     response = await _request_health(monkeypatch, execute)
 
     assert response.status_code == 503
+    # The error class name only: its message can embed host, user or DSN.
     assert response.json() == {
         "status": "unavailable",
         "db": "down",

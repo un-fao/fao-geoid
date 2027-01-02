@@ -3,54 +3,30 @@
 from __future__ import annotations
 
 import dataclasses
-import importlib.util
 import os
 import subprocess
-import sys
-from pathlib import Path
 
+import bootstrap_db
 import pytest
 
 from geoid.config import Settings
 
 pytestmark = pytest.mark.unit
 
-ROOT = Path(__file__).resolve().parents[2]
-
-
-def _load_script_module():
-    spec = importlib.util.spec_from_file_location(
-        "bootstrap_db", ROOT / "scripts" / "bootstrap_db.py"
-    )
-    module = importlib.util.module_from_spec(spec)
-    # Register before exec: the dataclass decorator resolves the module's string
-    # annotations through sys.modules[cls.__module__].
-    sys.modules["bootstrap_db"] = module
-    spec.loader.exec_module(module)
-    return module
-
-
-bootstrap_db = _load_script_module()
-
-
 # --- _redact ------------------------------------------------------------------
 
 
-def test_redact_masks_url_password():
+def test_redact_masks_only_the_password_of_a_url():
     redacted = bootstrap_db._redact("postgresql://geoid:hunter2@db.internal:5432/geoid")
-    assert "hunter2" not in redacted
-    assert "***" in redacted
+    assert redacted == "postgresql://geoid:***@db.internal:5432/geoid"
+    passwordless = "postgresql://geoid@db.internal:5432/geoid"
+    assert bootstrap_db._redact(passwordless) == passwordless
 
 
 def test_redact_masks_keyword_dsn_password():
     redacted = bootstrap_db._redact("host=db.internal user=postgres password=hunter2")
     assert "hunter2" not in redacted
     assert "password=***" in redacted
-
-
-def test_redact_leaves_passwordless_dsn_readable():
-    dsn = "postgresql://geoid@db.internal:5432/geoid"
-    assert "db.internal" in bootstrap_db._redact(dsn)
 
 
 @pytest.mark.parametrize(
@@ -225,23 +201,26 @@ def _config(**overrides):
     return dataclasses.replace(base, **overrides)
 
 
-def _delenv_any_case(monkeypatch, *keys):
+def _clean_env(monkeypatch, tmp_path, env_file=None):
+    monkeypatch.setattr(bootstrap_db, "REPO_ROOT", tmp_path)
+    if env_file is not None:
+        (tmp_path / ".env").write_text(env_file)
     # pydantic matches env keys case-insensitively, so a stray lowercase variant
     # would still reach Settings.
     for key in list(os.environ):
-        if key.upper() in keys:
+        if key.upper() in {
+            "GEOID_OIDC_ISSUER",
+            "GEOID_OIDC_JWKS_URL",
+            "GEOID_PUBLIC_COLLECTION",
+            "GEOID_ENVIRONMENT",
+        }:
             monkeypatch.delenv(key)
-
-
-def _without_oidc_env(monkeypatch):
-    _delenv_any_case(monkeypatch, "GEOID_OIDC_ISSUER", "GEOID_OIDC_JWKS_URL")
 
 
 def test_preflight_error_names_missing_oidc_settings_without_echoing_the_dsn(monkeypatch, tmp_path):
     # pydantic's error repr ends with the tail of the input dict, which here is the
     # app URL: a short suffix like "pw@127.0.0.1:5432/geoid" would print the password.
-    monkeypatch.setattr(bootstrap_db, "REPO_ROOT", tmp_path)  # no .env
-    _without_oidc_env(monkeypatch)
+    _clean_env(monkeypatch, tmp_path)
     monkeypatch.setenv("GEOID_ENVIRONMENT", "production")
 
     with pytest.raises(bootstrap_db.ConfigError) as excinfo:
@@ -258,11 +237,7 @@ def test_preflight_error_names_missing_oidc_settings_without_echoing_the_dsn(mon
 def test_preflight_with_skip_seed_does_not_require_oidc_outside_development(
     monkeypatch, tmp_path, env_file
 ):
-    monkeypatch.setattr(bootstrap_db, "REPO_ROOT", tmp_path)
-    if env_file is not None:
-        (tmp_path / ".env").write_text(env_file)
-    _without_oidc_env(monkeypatch)
-    _delenv_any_case(monkeypatch, "GEOID_PUBLIC_COLLECTION")
+    _clean_env(monkeypatch, tmp_path, env_file)
     monkeypatch.setenv("GEOID_ENVIRONMENT", "production")
 
     settings = bootstrap_db._preflight_settings(_config(skip_seed=True))
@@ -284,12 +259,7 @@ def test_preflight_with_skip_seed_still_rejects_invalid_settings(
 ):
     # Migration 0012 writes GEOID_PUBLIC_COLLECTION straight from os.environ, so
     # --skip-seed must keep every non-OIDC check, on both the .env and env-only builds.
-    monkeypatch.setattr(bootstrap_db, "REPO_ROOT", tmp_path)
-    if env_file is not None:
-        (tmp_path / ".env").write_text(env_file)
-    _without_oidc_env(monkeypatch)
-    for key in ("GEOID_ENVIRONMENT", "GEOID_PUBLIC_COLLECTION"):
-        monkeypatch.delenv(key, raising=False)
+    _clean_env(monkeypatch, tmp_path, env_file)
     for key, value in process_env.items():
         monkeypatch.setenv(key, value)
 
@@ -299,14 +269,6 @@ def test_preflight_with_skip_seed_still_rejects_invalid_settings(
     message = str(excinfo.value)
     assert field in message
     assert "OIDC" not in message
-
-
-def _clean_slug_env(monkeypatch, tmp_path, env_file=None):
-    monkeypatch.setattr(bootstrap_db, "REPO_ROOT", tmp_path)
-    if env_file is not None:
-        (tmp_path / ".env").write_text(env_file)
-    _without_oidc_env(monkeypatch)
-    _delenv_any_case(monkeypatch, "GEOID_PUBLIC_COLLECTION", "GEOID_ENVIRONMENT")
 
 
 @pytest.mark.parametrize(
@@ -319,7 +281,7 @@ def test_preflight_rejects_public_collection_set_only_in_dotenv(
 ):
     # Migration 0012 and the seed read only the process env, so a .env-only slug
     # would bootstrap 'public' while the service later creates 'community'.
-    _clean_slug_env(monkeypatch, tmp_path, "GEOID_PUBLIC_COLLECTION=community\n")
+    _clean_env(monkeypatch, tmp_path, "GEOID_PUBLIC_COLLECTION=community\n")
 
     with pytest.raises(bootstrap_db.ConfigError) as excinfo:
         bootstrap_db._preflight_settings(_config(skip_migrate=skip_migrate, skip_seed=skip_seed))
@@ -335,7 +297,7 @@ def test_preflight_rejects_public_collection_set_only_in_dotenv(
 
 
 def test_preflight_accepts_public_collection_set_in_dotenv_and_environment(monkeypatch, tmp_path):
-    _clean_slug_env(monkeypatch, tmp_path, "GEOID_PUBLIC_COLLECTION=community\n")
+    _clean_env(monkeypatch, tmp_path, "GEOID_PUBLIC_COLLECTION=community\n")
     monkeypatch.setenv("GEOID_PUBLIC_COLLECTION", "community")
 
     settings = bootstrap_db._preflight_settings(_config())
@@ -344,7 +306,7 @@ def test_preflight_accepts_public_collection_set_in_dotenv_and_environment(monke
 
 
 def test_preflight_accepts_public_collection_without_dotenv(monkeypatch, tmp_path):
-    _clean_slug_env(monkeypatch, tmp_path)
+    _clean_env(monkeypatch, tmp_path)
     monkeypatch.setenv("GEOID_PUBLIC_COLLECTION", "community")
 
     settings = bootstrap_db._preflight_settings(_config())
@@ -354,7 +316,7 @@ def test_preflight_accepts_public_collection_without_dotenv(monkeypatch, tmp_pat
 
 def test_preflight_rejects_lowercase_process_key_that_migration_cannot_see(monkeypatch, tmp_path):
     # pydantic (and so the seed) sees the lowercase key; 0012's exact lookup does not.
-    _clean_slug_env(monkeypatch, tmp_path, "GEOID_PUBLIC_COLLECTION=community\n")
+    _clean_env(monkeypatch, tmp_path, "GEOID_PUBLIC_COLLECTION=community\n")
     monkeypatch.setenv("geoid_public_collection", "community")
 
     with pytest.raises(bootstrap_db.ConfigError) as excinfo:
@@ -378,7 +340,7 @@ def test_preflight_rejects_a_shadowed_exact_key_without_echoing_it(
     monkeypatch, tmp_path, exact_value, slug
 ):
     # Migration 0012 uses the exact key verbatim (an empty value matches no slug).
-    _clean_slug_env(monkeypatch, tmp_path, f"GEOID_PUBLIC_COLLECTION={slug}\n")
+    _clean_env(monkeypatch, tmp_path, f"GEOID_PUBLIC_COLLECTION={slug}\n")
     monkeypatch.setenv("GEOID_PUBLIC_COLLECTION", exact_value)
     monkeypatch.setenv("geoid_public_collection", slug)
     # Precondition: pydantic keeps the later (lowercase) variant, so the exact key is
@@ -398,7 +360,7 @@ def test_preflight_rejects_a_shadowed_exact_key_without_echoing_it(
 def test_preflight_skips_public_collection_check_when_neither_migrating_nor_seeding(
     monkeypatch, tmp_path
 ):
-    _clean_slug_env(monkeypatch, tmp_path, "GEOID_PUBLIC_COLLECTION=community\n")
+    _clean_env(monkeypatch, tmp_path, "GEOID_PUBLIC_COLLECTION=community\n")
 
     settings = bootstrap_db._preflight_settings(_config(skip_migrate=True, skip_seed=True))
 
@@ -407,7 +369,7 @@ def test_preflight_skips_public_collection_check_when_neither_migrating_nor_seed
 
 def test_preflight_requires_oidc_in_environment_even_when_dotenv_supplies_it(monkeypatch, tmp_path):
     # The seed step uses the env-only build, so OIDC from .env alone is not enough.
-    _clean_slug_env(
+    _clean_env(
         monkeypatch,
         tmp_path,
         "GEOID_OIDC_ISSUER=https://idp.test/realms/x\nGEOID_OIDC_JWKS_URL=https://idp.test/jwks\n",

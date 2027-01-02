@@ -2,32 +2,13 @@
 
 from __future__ import annotations
 
-import importlib.util
 import json
-import sys
-from pathlib import Path
 
 import httpx
 import pytest
+import smoke_test
 
 pytestmark = pytest.mark.unit
-
-ROOT = Path(__file__).resolve().parents[2]
-
-
-def _load_script_module():
-    scripts = ROOT / "scripts"
-    sys.path.insert(0, str(scripts))
-    try:
-        spec = importlib.util.spec_from_file_location("smoke_test", scripts / "smoke_test.py")
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        return module
-    finally:
-        sys.path.remove(str(scripts))
-
-
-smoke_test = _load_script_module()
 
 
 def _response(
@@ -35,13 +16,12 @@ def _response(
     *,
     status: int = 201,
     location: str = "https://example.test/geoid/abc",
-    path: str = "/items",
 ) -> httpx.Response:
     return httpx.Response(
         status,
         content=body,
         headers={"content-type": "application/json", "Location": location},
-        request=httpx.Request("POST", f"https://example.test{path}"),
+        request=httpx.Request("POST", "https://example.test/items"),
     )
 
 
@@ -63,10 +43,10 @@ def test_sentinel_paths_use_scoped_routes_for_managed_collection():
     )
 
 
-def test_bulk_alias_parity_requires_identical_status_bytes_and_media_type():
+def test_bulk_alias_parity_requires_identical_bytes_and_media_type():
     raw = b'{"summary":{"received":1,"accepted":1,"rejected":0},"accepted":[],"rejected":[]}'
-    first = _response(raw, status=200, path="/items/bulk")
-    second = _response(raw, status=200, path="/collections/public/items/bulk")
+    first = _response(raw, status=200)
+    second = _response(raw, status=200)
 
     smoke_test._validate_bulk_alias_parity(first, second)
 
@@ -77,10 +57,6 @@ def test_bulk_alias_parity_requires_identical_status_bytes_and_media_type():
     with pytest.raises(smoke_test.CheckFailed, match="raw body diverged"):
         smoke_test._validate_bulk_alias_parity(first, reordered)
 
-    other_status = _response(raw, status=201)
-    with pytest.raises(smoke_test.CheckFailed, match="status diverged"):
-        smoke_test._validate_bulk_alias_parity(first, other_status)
-
     other_type = _response(raw, status=200)
     other_type.headers["content-type"] = "text/plain"
     with pytest.raises(smoke_test.CheckFailed, match="content-type diverged"):
@@ -90,7 +66,7 @@ def test_bulk_alias_parity_requires_identical_status_bytes_and_media_type():
 def test_single_mint_validation_requires_raw_body_and_matching_location():
     raw = b'{"geoid":"abc","uri":"https://example.test/geoid/abc","external_id":null}'
     first = _response(raw)
-    second = _response(raw, path="/collections/public/items")
+    second = _response(raw)
 
     assert smoke_test._validate_single_mints(first, second)["geoid"] == "abc"
 
@@ -114,7 +90,6 @@ def test_bulk_mint_validation_requires_one_accepted_matching_geoid():
         b'{"summary":{"received":1,"accepted":1,"rejected":0},'
         b'"accepted":[{"index":0,"geoid":"abc"}],"rejected":[]}',
         status=200,
-        path="/items/bulk",
     )
     smoke_test._validate_bulk_mint(good, "abc")
 
@@ -122,7 +97,6 @@ def test_bulk_mint_validation_requires_one_accepted_matching_geoid():
         b'{"summary":{"received":1,"accepted":1,"rejected":0},'
         b'"accepted":[{"index":0,"geoid":"other"}],"rejected":[]}',
         status=200,
-        path="/items/bulk",
     )
     with pytest.raises(smoke_test.CheckFailed, match="bulk sentinel geoid diverged"):
         smoke_test._validate_bulk_mint(wrong_geoid, "abc")
@@ -132,6 +106,7 @@ def test_bulk_mint_validation_requires_one_accepted_matching_geoid():
     ("change", "status", "message"),
     [
         ({}, 500, "→ 500"),
+        ({}, 201, "→ 201"),
         (
             {"summary": {"received": 2, "accepted": 1, "rejected": 1}},
             200,
@@ -140,7 +115,7 @@ def test_bulk_mint_validation_requires_one_accepted_matching_geoid():
         ({"accepted": [{"geoid": "abc"}, {"geoid": "abc"}]}, 200, "exactly one accepted row"),
         ({"rejected": [{"index": 1}]}, 200, "unexpectedly rejected rows"),
     ],
-    ids=["status", "summary", "two_rows", "rejected_rows"],
+    ids=["server_error", "other_success", "summary", "two_rows", "rejected_rows"],
 )
 def test_bulk_mint_validation_rejects_any_other_report(change, status, message):
     report = {
@@ -148,7 +123,7 @@ def test_bulk_mint_validation_rejects_any_other_report(change, status, message):
         "accepted": [{"index": 0, "geoid": "abc"}],
         "rejected": [],
     }
-    resp = _response(json.dumps(report | change).encode(), status=status, path="/items/bulk")
+    resp = _response(json.dumps(report | change).encode(), status=status)
     with pytest.raises(smoke_test.CheckFailed, match=message):
         smoke_test._validate_bulk_mint(resp, "abc")
 

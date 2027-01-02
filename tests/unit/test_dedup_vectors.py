@@ -4,34 +4,16 @@ verifiable WITHOUT Docker), and the check/generate logic with a fake run_sql."""
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import re
-import sys
-from pathlib import Path
 
+import dedup_vectors
 import pytest
 
 from geoid.domain.geometry_identity import DegenerateGeometryError, geom_hash_v2
 
 pytestmark = pytest.mark.unit
 
-ROOT = Path(__file__).resolve().parents[2]
-
-
-def _load_script_module():
-    spec = importlib.util.spec_from_file_location(
-        "dedup_vectors", ROOT / "scripts" / "dedup_vectors.py"
-    )
-    module = importlib.util.module_from_spec(spec)
-    # Register before exec: the dataclass decorator resolves the module's string
-    # annotations through sys.modules[cls.__module__].
-    sys.modules["dedup_vectors"] = module
-    spec.loader.exec_module(module)
-    return module
-
-
-dedup_vectors = _load_script_module()
 FIXTURE = dedup_vectors.load_fixture()
 VECTORS = FIXTURE["vectors"]
 BY_NAME = {vector["name"]: vector for vector in VECTORS}
