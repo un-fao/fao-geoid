@@ -55,7 +55,6 @@ class ItemRow(TypedDict, total=False):
     created_at: datetime
     originating_instance: str | None
     collection_slug: str
-    collection_id: uuid.UUID
 
 
 def landing_page(settings: Settings) -> LandingPage:

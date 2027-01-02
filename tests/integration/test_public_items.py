@@ -14,6 +14,7 @@ from __future__ import annotations
 import contextlib
 
 import pytest
+from sqlalchemy import text
 
 pytestmark = pytest.mark.integration
 
@@ -276,8 +277,6 @@ async def test_the_four_public_operations_ignore_all_credentials(oidc_client, ma
 async def test_public_collection_mints_record_anonymous_provenance(
     oidc_client, make_token, bearer, session, path, body
 ):
-    from geoid.repositories import place_repo
-
     headers = bearer(make_token(sub="must-not-be-recorded"))
     response = await oidc_client.post(path, headers=headers, json=body)
     assert response.status_code in {200, 201}, response.text
@@ -287,9 +286,10 @@ async def test_public_collection_mints_record_anonymous_provenance(
         else response.json()["accepted"][0]["geoid"]
     )
 
-    row = await place_repo.get_by_geoid(session, geoid)
-    assert row is not None
-    assert row["provenance"]["created_by"] is None
+    provenance = await session.scalar(
+        text("SELECT provenance FROM place WHERE id = :geoid"), {"geoid": geoid}
+    )
+    assert provenance["created_by"] is None
 
 
 # --- hidden but live ----------------------------------------------------------
