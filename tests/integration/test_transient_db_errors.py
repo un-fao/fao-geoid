@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 from collections import Counter
 from unittest.mock import AsyncMock
 
 import pytest
 from sqlalchemy import text
+from sqlalchemy.exc import InterfaceError
 
 from geoid import main
+from geoid.db import get_engine
 from geoid.repositories import place_repo
 
 pytestmark = pytest.mark.integration
@@ -96,6 +99,29 @@ async def test_connection_cut_during_an_upload_answers_503_and_stores_nothing(
 
     assert await session.scalar(text("SELECT count(*) FROM place")) == 0
     assert (await client.post(route, json=body)).status_code in (200, 201)
+
+
+async def test_failed_rollback_gives_the_connection_back(client, monkeypatch):
+    engine = get_engine()
+    dialect = engine.sync_engine.dialect
+    attempts = 0
+
+    def refuse(connection):
+        nonlocal attempts
+        attempts += 1
+        raise dialect.dbapi.InterfaceError("another operation is in progress")
+
+    gc.disable()  # it would hide a connection that is never returned
+    try:
+        with monkeypatch.context() as broken:
+            broken.setattr(dialect, "do_rollback", refuse)
+            with pytest.raises(InterfaceError):
+                await client.get("/collections/missing/external/x")
+        assert attempts
+        assert engine.pool.checkedout() == 0
+    finally:
+        gc.enable()
+    assert (await client.post("/items", json=_square(0))).status_code == 201
 
 
 async def test_public_collection_is_created_once_a_lost_database_is_back(
