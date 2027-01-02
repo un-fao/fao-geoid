@@ -91,8 +91,8 @@ def principal_from_claims(claims: dict[str, Any], settings: Settings) -> Princip
     email_verified = claims.get("email_verified") is True
     # isinstance-guarded so a realm-misconfigured claim shape (resource_access as a
     # list/string, roles as a bare string) degrades to no-roles instead of raising —
-    # a validly-signed token must never 500 the auth path. A bare-string roles value
-    # is deliberately NOT iterated (tuple("x") would explode into characters).
+    # a validly-signed token must never 500 the auth path. On a bare-string roles
+    # value, ``in`` would match substrings and could grant admin.
     resource_access = claims.get("resource_access")
     client_block = (
         resource_access.get(settings.oidc_roles_client)
@@ -100,14 +100,9 @@ def principal_from_claims(claims: dict[str, Any], settings: Settings) -> Princip
         else None
     )
     raw_roles = client_block.get("roles") if isinstance(client_block, dict) else None
-    roles = (
-        tuple(r for r in raw_roles if isinstance(r, str))
-        if isinstance(raw_roles, (list, tuple))
-        else ()
-    )
     return Principal(
         subject=subject,
-        is_admin=settings.oidc_admin_role in roles,
+        is_admin=isinstance(raw_roles, (list, tuple)) and settings.oidc_admin_role in raw_roles,
         email=email,
         email_verified=email_verified,
     )

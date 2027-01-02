@@ -31,8 +31,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-_BEARER = "Bearer"
-_WWW_AUTH = {"WWW-Authenticate": _BEARER}
+_WWW_AUTH = {"WWW-Authenticate": "Bearer"}
 
 # auto_error=False -> anonymous requests (no header) are allowed through; routes
 # decide whether anonymity is acceptable. Also renders an Authorize button in /docs;
@@ -143,9 +142,9 @@ async def require_principal(
 ) -> Principal:
     """Resolve the caller's identity. Anonymous is a valid (non-error) outcome.
 
-    Dispatch: no credentials → anonymous; non-Bearer scheme → 401; when OIDC is
-    enabled, validate as a Keycloak JWT; otherwise 401 (a bare development config
-    is anonymous-only). ``settings``/``jwks_client`` are injected (not fetched
+    Dispatch: no Bearer credential (none at all, or another scheme) → anonymous;
+    when OIDC is enabled, validate as a Keycloak JWT; otherwise 401 (a bare
+    development config is anonymous-only). ``settings``/``jwks_client`` are injected (not fetched
     directly) so the auth path honours ``app.dependency_overrides`` in tests.
     """
     return await principal_from_credentials(creds, settings, jwks_client)
@@ -165,12 +164,6 @@ async def principal_from_credentials(
     """
     if creds is None:
         return Principal.anonymous()
-    if creds.scheme.lower() != _BEARER.lower():
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Unsupported authorization scheme",
-            headers=_WWW_AUTH,
-        )
     if settings.oidc_enabled:
         return await _resolve_oidc(creds.credentials, settings, jwks_client)
     raise _invalid_token()
