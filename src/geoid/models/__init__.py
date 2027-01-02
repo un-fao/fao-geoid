@@ -1,35 +1,28 @@
 """SQLAlchemy ORM models.
 
 The schema is owned by Alembic migrations (they carry triggers and functions that
-autogenerate cannot express); these models mirror it with two distinct roles:
+autogenerate cannot express), and these models cover only part of it:
 ``Catalog``/``Collection``/``CollectionGrant`` are the live runtime ORM surface
-(collection + grant reads, authz, bootstrap), while ``Place``/``GeoidRegistry``/
-``ChangeLog`` are schema mirrors with no runtime query path — production reads go
-through raw SQL in ``place_repo``, and the write hot path (place insert + dedup)
-is the hand-written arbiter CTE, which computes ``geom_hash`` in-statement (no
-trigger computes it) and exercises ``ON CONFLICT`` directly.
+(collection + grant reads, authz, bootstrap). ``place``, ``geoid_registry`` and
+``change_log`` have no model — production reads go through raw SQL in
+``place_repo``, and the write hot path (place insert + dedup) is the hand-written
+arbiter CTE, which computes ``geom_hash`` in-statement (no trigger computes it)
+and exercises ``ON CONFLICT`` directly.
 
 Constraint names here MUST match the migration — ``api/errors.py`` switches on
 them to map SQLSTATE 23505 to the right HTTP status.
 """
 
 from geoid.models.catalog import Catalog
-from geoid.models.change_log import ChangeLog
 from geoid.models.collection import Collection
 from geoid.models.collection_grant import CollectionGrant
-from geoid.models.geoid_registry import GeoidRegistry
-from geoid.models.place import Place
-from geoid.models.stubs import ApiKey, AuthorityAssertion
+from geoid.models.stubs import AuthorityAssertion
 
 __all__ = [
     "Catalog",
     "Collection",
     "CollectionGrant",
-    "Place",
-    "GeoidRegistry",
-    "ChangeLog",
     "AuthorityAssertion",
-    "ApiKey",
 ]
 
 # Constraint names referenced by error mapping (single source of truth).

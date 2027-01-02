@@ -78,6 +78,15 @@ def test_fresh_database_exempts_only_the_configured_public_collection(_migrated)
     assert index == (True, "collection_id", "external_id", predicate)
 
 
+def test_autogenerate_is_refused_instead_of_proposing_table_drops(_migrated):
+    from alembic import command
+    from alembic.config import Config
+    from alembic.util import CommandError
+
+    with pytest.raises(CommandError, match="Can't proceed with --autogenerate"):
+        command.check(Config(ROOT / "alembic.ini"))
+
+
 def test_migrate_works_from_any_folder_and_names_each_migration(_postgis, tmp_path):
     from alembic.config import Config
     from alembic.script import ScriptDirectory

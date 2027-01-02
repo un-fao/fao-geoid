@@ -19,12 +19,8 @@ from alembic.util import CommandError
 from sqlalchemy import pool
 from sqlalchemy.ext.asyncio import create_async_engine
 
-# Import models so their tables register on Base.metadata (used for autogenerate).
-import geoid.models  # noqa: F401  (side-effect import)
 from geoid.config import DatabaseSettings
-from geoid.db import Base
 
-target_metadata = Base.metadata
 # This migration looks the public collection up in the database.
 _ONLINE_ONLY = "0012_public_external_id"
 
@@ -87,10 +83,8 @@ def _refuse_online_only_upgrade() -> None:
 def run_migrations_offline(url: str) -> None:
     context.configure(
         url=url,
-        target_metadata=target_metadata,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
-        compare_type=True,
     )
     _refuse_online_only_upgrade()
     with context.begin_transaction():
@@ -98,7 +92,9 @@ def run_migrations_offline(url: str) -> None:
 
 
 def _do_run_migrations(connection) -> None:
-    context.configure(connection=connection, target_metadata=target_metadata, compare_type=True)
+    # No target_metadata, so that Alembic refuses to autogenerate: several tables have no
+    # model, and it would propose to drop them.
+    context.configure(connection=connection)
     with context.begin_transaction():
         context.run_migrations()
 
