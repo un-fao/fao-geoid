@@ -117,7 +117,7 @@ async def test_empty_collection_extent_is_world(client, admin_headers):
 
 
 async def test_registry_consistency_drift_returns_structured_500(
-    client, monkeypatch, unit_square_ccw
+    client, monkeypatch, caplog, unit_square_ccw
 ):
     # Force the "should never happen" drift: insert_place reports a dedup loser whose
     # incumbent collection never materialised (collection_slug=None). The service raises
@@ -138,6 +138,9 @@ async def test_registry_consistency_drift_returns_structured_500(
     body = resp.json()
     assert body["code"] == 500
     assert body["message"] == "internal registry inconsistency"
+    [record] = [r for r in caplog.records if r.name.startswith("geoid.")]
+    assert record.levelname == "ERROR"
+    assert record.getMessage().startswith("registry consistency error for geoid ")
 
 
 async def test_bulk_registry_consistency_drift_returns_structured_500(
