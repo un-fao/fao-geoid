@@ -607,7 +607,7 @@
       "expect": "hash",
       "sha256": "6f6d67cf73e794f3a78f54289919f3624ab60c9f28de49c6fea0246e289c38ee",
       "same_as": null,
-      "note": "x = 20 + 0.4 cells, quantizes DOWN \u2014 with cell_straddle_high this pins the known cell-boundary caveat (the lattice is absolute, not a radius). Strict under v2: the rounding is ours, no GEOS build involved."
+      "note": "x = 20 + 0.4 cells, quantizes DOWN \u2014 with cell_straddle_high this pins the known cell-boundary caveat (the lattice is absolute, not a radius)"
     },
     {
       "name": "cell_straddle_high",
@@ -642,7 +642,7 @@
       "expect": "hash",
       "sha256": "5e9216458830a79f747b4e55e3e40c3e6e1939a8b2255f437969f17294de452b",
       "same_as": null,
-      "note": "x = 20 + 0.6 cells, quantizes UP \u2014 differs from cell_straddle_low though the inputs are 2e-8 apart. Was GEOS-build-sensitive (advisory) under v1; strict and engine-independent under v2."
+      "note": "x = 20 + 0.6 cells, quantizes UP \u2014 differs from cell_straddle_low though the inputs are 2e-8 apart"
     },
     {
       "name": "negative_coords",
@@ -1743,7 +1743,7 @@
       "expect": "error",
       "sha256": null,
       "same_as": null,
-      "note": "sub-cell sliver: collapses to 2 lattice vertices. v1 MakeValid/ReducePrecision silently emptied such slivers (a silent identity merge); v2 rejects (SQL: GD001, Python: DegenerateGeometryError, API: 422)"
+      "note": "sub-cell sliver: collapses to 2 lattice vertices, rejected (SQL: GD001, Python: DegenerateGeometryError, API: 422)"
     },
     {
       "name": "degenerate_collinear",
@@ -1809,7 +1809,7 @@
       "expect": "error",
       "sha256": null,
       "same_as": null,
-      "note": "self-intersecting bowtie (v1's bowtie_makevalid reborn): its exact integer shoelace is zero \u2014 v2 refuses what v1 silently repaired/vanished"
+      "note": "self-intersecting bowtie: its exact integer shoelace is zero"
     },
     {
       "name": "degenerate_line",

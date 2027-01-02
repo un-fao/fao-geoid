@@ -280,14 +280,21 @@ def test_regeneration_over_identical_or_missing_fixture_is_allowed(tmp_path):
 # --- CLI argument validation -------------------------------------------------------
 
 
+def _exit_code(argv):
+    try:
+        return dedup_vectors.main(argv)
+    except SystemExit as exc:  # argparse refuses the arguments
+        return exc.code
+
+
 def test_cli_requires_exactly_one_mode():
-    assert dedup_vectors.main([]) == 2
-    assert dedup_vectors.main(["--check", "--generate"]) == 2
+    assert _exit_code([]) == 2
+    assert _exit_code(["--check", "--generate"]) == 2
 
 
 def test_cli_check_requires_a_dsn(monkeypatch):
     monkeypatch.delenv("GEOID_DATABASE_URL", raising=False)
-    assert dedup_vectors.main(["--check"]) == 2
+    assert _exit_code(["--check"]) == 2
 
 
 @pytest.mark.parametrize(
@@ -304,7 +311,7 @@ def test_cli_check_requires_a_dsn(monkeypatch):
 @pytest.mark.parametrize("is_flag", [True, False], ids=["flag", "environment"])
 def test_cli_check_never_shows_the_password(monkeypatch, capsys, dsn, is_flag):
     monkeypatch.setenv("GEOID_DATABASE_URL", "" if is_flag else dsn)
-    assert dedup_vectors.main(["--check", *(["--dsn", dsn] if is_flag else [])]) in (1, 2)
+    assert _exit_code(["--check", *(["--dsn", dsn] if is_flag else [])]) in (1, 2)
     output = capsys.readouterr()
     assert "hunter2" not in output.out + output.err
 

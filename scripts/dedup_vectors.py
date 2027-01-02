@@ -68,10 +68,6 @@ PROBE_SQL = "SELECT count(*) FROM pg_proc WHERE proname = 'geoid_geom_hash_v2'"
 RunSQL = Callable[..., str]
 
 
-class ConfigError(Exception):
-    """Bad or missing configuration — exit 2, nothing was touched."""
-
-
 class StepError(Exception):
     """A check/generate step failed — exit 1; the message carries remediation hints."""
 
@@ -197,15 +193,13 @@ VECTOR_CASES: tuple[VectorCase, ...] = (
         name="cell_straddle_low",
         geojson=_polygon([[20.00000004, 20], [21, 20], [21, 21], [20, 21], [20.00000004, 20]]),
         note="x = 20 + 0.4 cells, quantizes DOWN — with cell_straddle_high this pins "
-        "the known cell-boundary caveat (the lattice is absolute, not a radius). "
-        "Strict under v2: the rounding is ours, no GEOS build involved.",
+        "the known cell-boundary caveat (the lattice is absolute, not a radius)",
     ),
     VectorCase(
         name="cell_straddle_high",
         geojson=_polygon([[20.00000006, 20], [21, 20], [21, 21], [20, 21], [20.00000006, 20]]),
         note="x = 20 + 0.6 cells, quantizes UP — differs from cell_straddle_low though "
-        "the inputs are 2e-8 apart. Was GEOS-build-sensitive (advisory) under v1; "
-        "strict and engine-independent under v2.",
+        "the inputs are 2e-8 apart",
     ),
     VectorCase(
         name="negative_coords",
@@ -445,9 +439,8 @@ VECTOR_CASES: tuple[VectorCase, ...] = (
         name="degenerate_sliver",
         geojson=_polygon([[0, 0], [1, 0], [1, 1e-8], [0, 1e-8], [0, 0]]),
         expect="error",
-        note="sub-cell sliver: collapses to 2 lattice vertices. v1 MakeValid/"
-        "ReducePrecision silently emptied such slivers (a silent identity merge); "
-        "v2 rejects (SQL: GD001, Python: DegenerateGeometryError, API: 422)",
+        note="sub-cell sliver: collapses to 2 lattice vertices, rejected (SQL: GD001, "
+        "Python: DegenerateGeometryError, API: 422)",
     ),
     VectorCase(
         name="degenerate_collinear",
@@ -459,8 +452,7 @@ VECTOR_CASES: tuple[VectorCase, ...] = (
         name="degenerate_bowtie",
         geojson=_polygon([[0, 0], [1, 1], [1, 0], [0, 1], [0, 0]]),
         expect="error",
-        note="self-intersecting bowtie (v1's bowtie_makevalid reborn): its exact "
-        "integer shoelace is zero — v2 refuses what v1 silently repaired/vanished",
+        note="self-intersecting bowtie: its exact integer shoelace is zero",
     ),
     VectorCase(
         name="degenerate_line",
@@ -511,10 +503,6 @@ def load_fixture(path: Path = FIXTURE_PATH) -> dict:
     return fixture
 
 
-def _sqlstate_of(exc: Exception) -> str | None:
-    return getattr(exc, "sqlstate", None)
-
-
 def check_vectors(run_sql: RunSQL, fixture: dict) -> VectorReport:
     """Recompute every pinned vector against the deployed SQL recipe.
 
@@ -530,7 +518,7 @@ def check_vectors(run_sql: RunSQL, fixture: dict) -> VectorReport:
             try:
                 actual = run_sql(CHECK_SQL_V2, params)
             except Exception as exc:  # noqa: BLE001 — classified by SQLSTATE below
-                sqlstate = _sqlstate_of(exc)
+                sqlstate = getattr(exc, "sqlstate", None)
                 if sqlstate == SQLSTATE_DEGENERATE:
                     passed += 1
                 else:
@@ -600,8 +588,6 @@ def generate_fixture() -> dict:
                 f"self-check failed: {case.name!r} should canonicalize identically to "
                 f"{case.same_as!r} but did not — recipe or corpus bug; not writing the fixture"
             )
-    # Deterministic content (no timestamps): regenerating on an unchanged recipe
-    # is byte-identical, which is itself a reproducibility check.
     return {
         "recipe_version": RECIPE_VERSION,
         "generated_by": (
@@ -663,12 +649,13 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         description="Check the deployed identity recipe against the golden-vector "
         "corpus, or (re)generate the corpus from the pure-Python reference."
     )
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument(
         "--check",
         action="store_true",
         help="recompute the pinned vectors against the deployed geoid_geom_hash_v2",
     )
-    parser.add_argument(
+    mode.add_argument(
         "--generate",
         action="store_true",
         help="compute fresh digests from the Python reference and write the fixture "
@@ -697,16 +684,14 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         "or has different digests (a recipe-version event)",
     )
     args = parser.parse_args(argv)
-    if args.check == args.generate:
-        raise ConfigError("pass exactly one of --check / --generate")
     if args.check:
         dsn = args.dsn or os.environ.get("GEOID_DATABASE_URL")
         if not dsn:
-            raise ConfigError("--check needs a database: pass --dsn or set GEOID_DATABASE_URL")
+            parser.error("--check needs a database: pass --dsn or set GEOID_DATABASE_URL")
         try:
             args.dsn = checked_psycopg_dsn(dsn)
         except ValueError as exc:
-            raise ConfigError(f"the database URL is not valid: {exc}") from None
+            parser.error(f"the database URL is not valid: {exc}")
     return args
 
 
@@ -738,12 +723,7 @@ def _run_check(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    try:
-        args = _parse_args(argv)
-    except ConfigError as exc:
-        print(f"✗ {exc}")
-        return 2
-
+    args = _parse_args(argv)
     try:
         if args.generate:
             fixture = generate_fixture()
@@ -751,7 +731,6 @@ def main(argv: list[str] | None = None) -> int:
             args.out.parent.mkdir(parents=True, exist_ok=True)
             args.out.write_text(json.dumps(fixture, indent=2) + "\n")
             print(f"✓ wrote {len(fixture['vectors'])} vectors to {args.out}")
-            print("  generated from the pure-Python reference (no engine dependence)")
             return 0
         return _run_check(args)
     except StepError as exc:

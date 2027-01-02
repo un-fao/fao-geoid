@@ -95,17 +95,10 @@ def main() -> int:
 
         if first_geoid:
             # Resolver lives at the app root (BASE already includes any /geoid root_path).
-            # Full metadata is member-only; an anonymous seeder gets the masked
-            # geometry-only body ({geoid, uri} properties), so print defensively.
             props = record("GET resolve", client.get(f"{BASE}/{first_geoid}")).json()["properties"]
             print(f"\n== Resolve {first_geoid} ==")
             print(f"  uri:         {props['uri']}")
-            if "external_id" in props:
-                prov = props["_geoid_provenance"]
-                print(f"  external_id: {props['external_id']}")
-                print(f"  provenance:  {prov['schema']} @ {prov['originating_instance']}")
-            else:
-                print("  (metadata masked — full features are member/sysadmin-only)")
+            print("  (geometry only — this route never returns the metadata)")
 
         print_timings()
         if errors:
