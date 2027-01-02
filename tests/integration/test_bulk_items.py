@@ -10,9 +10,7 @@ unknown collection, 403 anonymous-into-non-writable, and a 422 envelope error).
 from __future__ import annotations
 
 import pytest
-from sqlalchemy import func, select, text
-
-from geoid.models import Collection, Place
+from sqlalchemy import text
 
 pytestmark = pytest.mark.integration
 
@@ -354,13 +352,11 @@ async def test_bulk_anonymous_into_non_writable_collection_403(client, admin_hea
     assert resp.status_code == 403
     assert resp.json()["collection"] == "locked"
     # Fail-fast: the 403 happens before any insert, so nothing was written. (The
-    # item-ids listing is gone, so confirm via a direct ORM row count instead.)
-    count = (
-        await session.execute(
-            select(func.count())
-            .select_from(Place)
-            .join(Collection, Place.collection_id == Collection.id)
-            .where(Collection.slug == "locked")
+    # item-ids listing is gone, so confirm via a direct row count instead.)
+    count = await session.scalar(
+        text(
+            "SELECT count(*) FROM place p JOIN collection c ON c.id = p.collection_id "
+            "WHERE c.slug = 'locked'"
         )
-    ).scalar_one()
+    )
     assert count == 0
