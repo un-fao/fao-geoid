@@ -198,25 +198,34 @@ def encode_geometry(geojson_geometry: dict, fmt: GeometryFormat) -> str | dict:
     return _REGISTRY[fmt].encode(geojson_geometry)
 
 
-_QUOTED = re.compile(r'"(?:\\.|[^"])*"?')
-_NOT_A_TYPE = re.compile(r".*[ \t=].*|[0-9]+")
+_QUOTED = re.compile(r'"(?:\\.|[^"\\])*("?)')
+_TOKEN = r"[!#$%&'*+.^_`|~0-9a-z-]+"
+_MEDIA_RANGE = re.compile(f"{_TOKEN}/{_TOKEN}")
+_PARAMETER = re.compile(f'{_TOKEN}=({_TOKEN}|"")')
 _WEIGHT = re.compile(r"q=(0(\.[0-9]{0,3})?|1(\.0{0,3})?)")
 
 
 def _ranks_json_first(accept: str) -> bool:
     """Whether a lower-cased ``Accept`` refuses ``text/plain`` or prefers a JSON type to it.
 
-    The higher weight wins, then the earlier entry. A malformed weight settles nothing.
+    The higher weight wins, then the earlier entry. A malformed entry settles nothing.
     """
     json_rank = text_rank = not_named = (-1.0, 0)
-    for position, entry in enumerate(_QUOTED.sub('""', accept).split(",")):
+    # The closing quote is optional to keep the match linear; without it, a lone quote stays
+    # and makes the entry malformed.
+    unquoted = _QUOTED.sub(lambda match: '"' + match[1], accept)
+    for position, entry in enumerate(unquoted.split(",")):
+        if not entry.strip(" \t"):
+            continue
         media_type, *params = (part.strip(" \t") for part in entry.split(";"))
-        weights = [p for p in params if p.partition("=")[0].rstrip(" \t") == "q"] or ["q=1"]
-        # "q 0.1" has no "=", "text/html q=0.1" has no ";", and a bare number is the tail of
-        # a decimal comma ("q=0,5").
-        if any(p and "=" not in p for p in params) or _NOT_A_TYPE.fullmatch(media_type):
-            return False
-        if len(weights) > 1 or not _WEIGHT.fullmatch(weights[0]):
+        params = [p for p in params if p]
+        weights = [p for p in params if p.startswith("q=")] or ["q=1"]
+        if (
+            not _MEDIA_RANGE.fullmatch(media_type)
+            or not all(_PARAMETER.fullmatch(p) for p in params)
+            or len(weights) > 1
+            or not _WEIGHT.fullmatch(weights[0])
+        ):
             return False
         rank = (float(weights[0][2:]), -position)
         if media_type in ("application/json", GEOJSON_MEDIA_TYPE):

@@ -69,7 +69,21 @@ _WKT_CASES = [
     # text/plain only as part of another name.
     f"{_JSON}, text/plaintext",
     f"{_JSON}, text/plain q=0.5",
-    # A weight without its semicolon settles nothing.
+    # A malformed entry settles nothing.
+    f"{_JSON};charset=utf-8 q=bad, text/plain",
+    f"{_JSON};charset=utf-8 q=0.1, text/plain",
+    f"{_JSON}, text/plain, image/png;a=b q=0.5",
+    f'{_JSON};profile="a"q=0.1, text/plain',
+    f"{_JSON};profile=a:b, text/plain",
+    f"{_JSON};=1, text/plain",
+    f"{_JSON}, text/plain, ;q=0.5",
+    f"{_JSON}, text/plain, ;",
+    f'{_JSON}, text/plain;note="unfinished',
+    f'{_JSON}, text/plain;note="unfinished\\"',
+    f'{_JSON}, text/plain;note="unfinished\\',
+    f"{_JSON}, text/plain, image",
+    f"{_JSON}, text/plain, image/",
+    f"{_JSON}, text/plain, *",
     f"{_JSON}, text/plain, image/png q=bad",
     f"{_JSON}, text/plain, image/png\tq=0.5",
     f"{_JSON} q=1, {_GEOJSON}, text/plain",

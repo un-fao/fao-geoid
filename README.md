@@ -77,8 +77,9 @@ curl -s http://localhost:8000/e4b1a65e-a0cf-8738-a6c2-3c3b4250b0af
 
 Append `?format=wkt` to get the geometry as bare `text/plain` WKT.
 Without `?format=` or `?f=`, an `Accept` header that names `text/plain` also selects WKT. It
-does not if `text/plain` has weight 0, or if a JSON type has a higher weight, or the same weight
-and comes first.
+does not if `text/plain` has weight 0, or if `application/json` or `application/geo+json` has a
+higher weight, or the same weight and comes first. A malformed header that names `text/plain`
+always selects WKT.
 
 ### Bulk mint
 
