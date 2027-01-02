@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from geoid.config import Settings
 from geoid.deps import Principal
 from geoid.domain.geometry_identity import DEGENERATE_MESSAGE
-from geoid.domain.identifiers import derive_identifiers
+from geoid.domain.identifiers import uri_for
 from geoid.domain.provenance import build_provenance
 from geoid.models import (
     PK_GEOID_REGISTRY,
@@ -74,19 +74,23 @@ _IDENTITY_BACKSTOP_MESSAGES = {
 }
 
 
-def _build_write_inputs(
-    feature: PlaceCreate, principal: Principal, settings: Settings
-) -> tuple[str, str | None, dict[str, Any]]:
-    """The ``(geojson, external_id, provenance)`` triple both write paths stage.
+def _insert_kwargs(
+    feature: PlaceCreate, principal: Principal, collection: Collection, settings: Settings
+) -> dict[str, Any]:
+    """The ``place_repo.insert_place`` arguments of both write paths.
 
-    One helper so the single and bulk paths can never drift on what they hash or
-    record — the same reason both funnel into ``place_repo.insert_place``.
+    One helper so the single and bulk paths can never drift on what they hash or record.
     """
-    provenance = build_provenance(
-        created_by=principal.subject,
-        originating_instance=settings.instance_id,
-    )
-    return geometry_to_geojson(feature), feature.external_id, provenance
+    return {
+        "collection_id": collection.id,
+        "geojson": geometry_to_geojson(feature),
+        "external_id": feature.external_id,
+        "provenance": build_provenance(
+            created_by=principal.subject,
+            originating_instance=settings.instance_id,
+        ),
+        "originating_instance": settings.instance_id,
+    }
 
 
 async def _authorize_write(
@@ -149,15 +153,7 @@ async def create_place(
     """
     await _authorize_write(session, principal, collection)
 
-    geojson, external_id, provenance = _build_write_inputs(feature, principal, settings)
-
-    insert_kwargs: dict[str, Any] = {
-        "collection_id": collection.id,
-        "geojson": geojson,
-        "external_id": external_id,
-        "provenance": provenance,
-        "originating_instance": settings.instance_id,
-    }
+    insert_kwargs = _insert_kwargs(feature, principal, collection, settings)
     # Happy path is one INSERT round-trip: the DB CHECK constraints reject invalid
     # geometry (23514) and we recover ST_IsValidReason for the 422 ONLY on that
     # error path — so a valid POST never pays a separate pre-validation query. The
@@ -167,7 +163,7 @@ async def create_place(
     except IntegrityError as exc:
         if sqlstate_of(exc) == SQLSTATE_CHECK_VIOLATION:
             await session.rollback()
-            reason = await place_repo.geometry_invalid_reason(session, geojson)
+            reason = await place_repo.geometry_invalid_reason(session, insert_kwargs["geojson"])
             raise GeometryInvalidError(reason) from exc
         if not _lost_registry_race(exc):
             raise  # 23505 (external_id / place-pk duplicate) → mapped to 409 by api/errors.py
@@ -186,7 +182,7 @@ async def create_place(
             # geometry the identity lattice cannot represent (GD001 / 22003).
             await session.rollback()
             raise GeometryInvalidError(backstop_message) from exc
-        if is_external_id_too_long(exc, external_id):
+        if is_external_id_too_long(exc, feature.external_id):
             raise ExternalIdTooLongError() from exc
         if sqlstate_of(exc) not in GEOJSON_PARSE_SQLSTATES:
             # Programming/schema drift (e.g. a missing SQL function, 42883) is NOT
@@ -204,11 +200,10 @@ async def create_place(
         logger.error("registry drift: dedup loser geoid=%s has no incumbent place", result.geoid)
         raise RegistryConsistencyError(result.geoid)
 
-    ids = derive_identifiers(result.geoid, base_url=settings.base_url_clean)
     return MintResponse(
-        geoid=ids["geoid"],
-        uri=ids["uri"],
-        external_id=external_id,
+        geoid=str(result.geoid),
+        uri=uri_for(result.geoid, settings.base_url_clean),
+        external_id=feature.external_id,
     )
 
 
@@ -290,18 +285,12 @@ async def _mint_one(
     SAVEPOINT back on exception leaves the OUTER transaction healthy for the next
     feature, while a full rollback would discard every already-accepted row.
     """
-    geojson, external_id, provenance = _build_write_inputs(feature, principal, settings)
+    insert_kwargs = _insert_kwargs(feature, principal, collection, settings)
+    geojson, external_id = insert_kwargs["geojson"], feature.external_id
 
     async def _attempt() -> place_repo.InsertResult:
         async with session.begin_nested():
-            return await place_repo.insert_place(
-                session,
-                collection_id=collection.id,
-                geojson=geojson,
-                external_id=external_id,
-                provenance=provenance,
-                originating_instance=settings.instance_id,
-            )
+            return await place_repo.insert_place(session, **insert_kwargs)
 
     try:
         result = await _attempt()
@@ -359,11 +348,10 @@ async def _mint_one(
         )
         raise RegistryConsistencyError(result.geoid)
 
-    ids = derive_identifiers(result.geoid, base_url=settings.base_url_clean)
     return BulkAccepted(
         index=index,
-        geoid=ids["geoid"],
-        uri=ids["uri"],
+        geoid=str(result.geoid),
+        uri=uri_for(result.geoid, settings.base_url_clean),
         external_id=external_id,
     )
 

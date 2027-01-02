@@ -22,7 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from geoid.domain.geometry_format import TWO_D_ONLY_MESSAGE, decode_geometry
 from geoid.domain.geometry_identity import canonical_bytes
-from geoid.domain.identifiers import derive_identifiers
+from geoid.domain.identifiers import uri_for
 from geoid.schemas.ogc import FeatureModel
 
 # Accepted geometry types. GeometryCollection is NOT accepted and is rejected at the
@@ -226,10 +226,9 @@ class PlaceRecord(BaseModel):
 
     @classmethod
     def from_row(cls, row: dict[str, Any], *, base_url: str) -> PlaceRecord:
-        ids = derive_identifiers(row["geoid"], base_url=base_url)
         return cls(
-            geoid=ids["geoid"],
-            uri=ids["uri"],
+            geoid=str(row["geoid"]),
+            uri=uri_for(row["geoid"], base_url),
             collection=row["collection_slug"],
             external_id=row.get("external_id"),
             created_at=row["created_at"],

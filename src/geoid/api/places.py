@@ -37,7 +37,7 @@ from fastapi import (
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from geoid.api.format_param import output_format
-from geoid.api.responses import GeoJSONResponse, WKTResponse, feature_response, resolver_cache
+from geoid.api.responses import GeoJSONResponse, feature_response, resolver_cache
 from geoid.config import Settings, get_settings
 from geoid.db import get_session
 from geoid.deps import (
@@ -48,7 +48,7 @@ from geoid.deps import (
     require_principal,
 )
 from geoid.domain.geometry_format import WKT_MEDIA_TYPE, GeometryFormat
-from geoid.repositories import collection_repo, place_repo
+from geoid.repositories import place_repo
 from geoid.schemas.ogc import FeatureModel
 from geoid.schemas.place import (
     BulkFeatureCollection,
@@ -59,13 +59,11 @@ from geoid.schemas.place import (
     ResolveRequest,
     ResolveResponse,
 )
-from geoid.services import authz_service, ogc_service, registry_service
+from geoid.services import authz_service, listing_service, ogc_service, registry_service
 from geoid.services.exceptions import (
     BulkLimitExceededError,
-    CollectionNotFoundError,
     PlaceNotFoundError,
     PublicExternalIdLookupError,
-    ResolveLimitExceededError,
 )
 
 router = APIRouter(tags=["registry"])
@@ -155,9 +153,7 @@ async def create_item(
     session: AsyncSession = Depends(get_session, scope="function"),
     settings: Settings = Depends(get_settings),
 ) -> MintResponse:
-    collection = await collection_repo.get_by_slug(session, collection_id)
-    if collection is None:
-        raise CollectionNotFoundError(collection_id)
+    collection = await listing_service.require_collection(session, collection_id)
     result = await registry_service.create_place(
         session,
         settings=settings,
@@ -204,9 +200,7 @@ async def create_items_bulk(
     # once up front in the service, since it depends on principal + collection only.
     if len(body.features) > settings.bulk_max_features:
         raise BulkLimitExceededError(len(body.features), settings.bulk_max_features)
-    collection = await collection_repo.get_by_slug(session, collection_id)
-    if collection is None:
-        raise CollectionNotFoundError(collection_id)
+    collection = await listing_service.require_collection(session, collection_id)
     return await registry_service.create_places_bulk(
         session,
         settings=settings,
@@ -287,7 +281,12 @@ async def resolve_geoids(
     # Authentication-invariant like GET /{geoid}: no principal dependency, so the
     # body is always the anonymous representation.
     if len(body.geoids) > settings.bulk_resolve_max_geoids:
-        raise ResolveLimitExceededError(len(body.geoids), settings.bulk_resolve_max_geoids)
+        raise BulkLimitExceededError(
+            len(body.geoids),
+            settings.bulk_resolve_max_geoids,
+            f"bulk resolve rejected: {len(body.geoids)} geoids exceeds the limit of "
+            f"{settings.bulk_resolve_max_geoids} (GEOID_BULK_RESOLVE_MAX_GEOIDS)",
+        )
     requested = list(dict.fromkeys(body.geoids))
     rows = {row["geoid"]: row for row in await place_repo.get_by_geoids(session, requested)}
     return ResolveResponse(
@@ -316,7 +315,7 @@ async def resolve_geoid(
     # off the public lookup path.
     session: AsyncSession = Depends(get_session),
     settings: Settings = Depends(get_settings),
-) -> FeatureModel | WKTResponse | Response:
+) -> FeatureModel | Response:
     # This public operation is authentication-invariant: Authorization is not a
     # dependency and therefore cannot change the body, cache policy, or error
     # contract. Every caller receives the anonymous geometry + {geoid, uri} view.
@@ -336,7 +335,7 @@ async def resolve_geoid(
     feature = ogc_service.build_feature(settings, row, full=False)
     # BOTH header merges are required: FastAPI copies the injected response's
     # headers only on the model-return (GeoJSON) path, never onto the returned
-    # WKTResponse — that one gets them via feature_response(headers=...).
+    # WKT response — that one gets them via feature_response(headers=...).
     response.headers.update(cache)
     return feature_response(feature, fmt, headers=cache)
 
@@ -370,10 +369,8 @@ async def resolve_by_external_id(
     principal: Principal = Depends(require_principal),
     session: AsyncSession = Depends(get_session, scope="function"),
     settings: Settings = Depends(get_settings),
-) -> FeatureModel | WKTResponse | Response:
-    collection = await collection_repo.get_by_slug(session, collection_id)
-    if collection is None:
-        raise CollectionNotFoundError(collection_id)
+) -> FeatureModel | Response:
+    collection = await listing_service.require_collection(session, collection_id)
     # The reserved public collection stores external_id without uniqueness
     # (migration 0012 excludes it from the unique index), so a lookup there
     # could match many rows — an explicit 400 (user ruling 2026-07-16), never

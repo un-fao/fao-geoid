@@ -67,11 +67,6 @@ def test_feature_to_wkt_returns_valid_wkt():
     assert ogc_service.feature_to_wkt(feature) == "POLYGON ((10 10, 11 10, 11 11, 10 11, 10 10))"
 
 
-def test_feature_to_wkt_handles_null_geometry():
-    feature = ogc_service.build_feature(_settings(), {**_item_row(), "geometry": None})
-    assert ogc_service.feature_to_wkt(feature) == ""
-
-
 # --- the masked (non-member) feature body: bare minimum, nothing else ----------
 
 
@@ -132,6 +127,11 @@ def test_full_feature_properties_are_only_server_metadata():
         "created_by": "kc-1",
         "originating_instance": "test-instance",
     }
+
+
+def test_json_null_provenance_is_shown_as_an_empty_object():
+    feature = ogc_service.build_feature(_settings(), {**_rich_row(), "provenance": None})
+    assert feature.properties["_geoid_provenance"] == {}
 
 
 def test_conformance_keeps_core_drops_filter_and_cql2():

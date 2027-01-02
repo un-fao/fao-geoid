@@ -10,8 +10,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from datetime import datetime
-from typing import Any, TypedDict
+from typing import Any
 
 from geoid.config import Settings
 from geoid.domain.geometry_format import (
@@ -43,19 +42,6 @@ CONFORMANCE_CLASSES = [
 ]
 
 _JSON = "application/json"
-
-
-class ItemRow(TypedDict, total=False):
-    """A place read row (single-item / resolver / external-id lookup path)."""
-
-    geoid: uuid.UUID
-    geometry: str | None
-    external_id: str | None
-    provenance: dict[str, Any]
-    created_at: datetime
-    originating_instance: str | None
-    collection_slug: str
-    collection_id: uuid.UUID
 
 
 def landing_page(settings: Settings) -> LandingPage:
@@ -104,7 +90,6 @@ def collection_desc(
     *,
     slug: str,
     title: str | None,
-    description: str | None = None,
     extent_bbox: tuple[float, float, float, float] | None = None,
 ) -> CollectionDesc:
     base = settings.base_url_clean
@@ -114,7 +99,6 @@ def collection_desc(
     return CollectionDesc(
         id=slug,
         title=title or slug,
-        description=description,
         extent=extent,
         links=[
             Link(href=f"{base}/collections/{slug}", rel="self", type=_JSON),
@@ -137,7 +121,7 @@ def _resolver_links(settings: Settings, geoid: uuid.UUID) -> list[Link]:
     ]
 
 
-def build_feature(settings: Settings, row: ItemRow, *, full: bool = True) -> FeatureModel:
+def build_feature(settings: Settings, row: dict[str, Any], *, full: bool = True) -> FeatureModel:
     """Assemble an OGC feature from a place read row.
 
     ``full=False`` is the masked, non-member body (metadata visibility is
@@ -149,54 +133,42 @@ def build_feature(settings: Settings, row: ItemRow, *, full: bool = True) -> Fea
     echoed back.
     """
     geoid: uuid.UUID = row["geoid"]
-    geometry = json.loads(row["geometry"]) if row.get("geometry") else None
-
-    if not full:
-        return FeatureModel(
-            id=str(geoid),
-            geometry=geometry,
-            properties={"geoid": str(geoid), "uri": uri_for(geoid, settings.base_url_clean)},
-            links=_resolver_links(settings, geoid),
-        )
-
-    provenance = dict(row.get("provenance") or {})
-
-    created_at = row.get("created_at")
-    created_iso = created_at.isoformat() if isinstance(created_at, datetime) else created_at
-
     properties: dict[str, Any] = {
         "geoid": str(geoid),
         "uri": uri_for(geoid, settings.base_url_clean),
-        "external_id": row.get("external_id"),
-        "created_at": created_iso,
-        "originating_instance": row.get("originating_instance"),
-        "_geoid_provenance": provenance,
     }
+    links = _resolver_links(settings, geoid)
 
-    links = [
-        *_resolver_links(settings, geoid),
-        Link(
-            href=f"{settings.base_url_clean}/collections/{row['collection_slug']}",
-            rel="collection",
-            type=_JSON,
-        ),
-    ]
+    if full:
+        properties |= {
+            "external_id": row.get("external_id"),
+            "created_at": row["created_at"].isoformat(),
+            "originating_instance": row.get("originating_instance"),
+            # The column is NOT NULL, but it can hold a JSON null.
+            "_geoid_provenance": dict(row.get("provenance") or {}),
+        }
+        links.append(
+            Link(
+                href=f"{settings.base_url_clean}/collections/{row['collection_slug']}",
+                rel="collection",
+                type=_JSON,
+            )
+        )
 
-    return FeatureModel(id=str(geoid), geometry=geometry, properties=properties, links=links)
+    return FeatureModel(
+        id=str(geoid), geometry=json.loads(row["geometry"]), properties=properties, links=links
+    )
 
 
 # --- WKT vendor-extension shaping (resolver / external-id WKT path) -----------
 
 
 def feature_to_wkt(feature: FeatureModel) -> str:
-    """One feature's geometry as a single WKT line (defensive on null geometry)."""
-    if feature.geometry is None:
-        return ""
+    """One feature's geometry as a single WKT line."""
     return encode_geometry(feature.geometry, GeometryFormat.WKT)
 
 
 def feature_geojson_alternate_header(feature: FeatureModel) -> str:
     """Reciprocal ``Link`` for a single bare-WKT item: its GeoJSON ``self`` href."""
-    self_link = next((link for link in feature.links if link.rel == "self"), None)
-    href = self_link.href if self_link is not None else ""
+    href = next(link.href for link in feature.links if link.rel == "self")
     return f'<{href}>; rel="alternate"; type="{GEOJSON_MEDIA_TYPE}"'
