@@ -53,7 +53,6 @@ async def _probe() -> None:
 
 @router.get(
     "/health",
-    response_model=HealthStatus,
     summary="Health probe: API process + DB connectivity",
     responses={503: {"model": HealthStatus, "description": "Database unreachable."}},
 )

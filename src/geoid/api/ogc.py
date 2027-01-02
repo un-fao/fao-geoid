@@ -25,25 +25,23 @@ from geoid.schemas.ogc import (
     LandingPage,
     Link,
 )
-from geoid.services import ogc_service
-from geoid.services.exceptions import CollectionNotFoundError
+from geoid.services import listing_service, ogc_service
 
 router = APIRouter(tags=["ogc"])
 
 
-@router.get("/", response_model=LandingPage, summary="OGC API Features landing page")
+@router.get("/", summary="OGC API Features landing page")
 async def landing(settings: Settings = Depends(get_settings)) -> LandingPage:
     return ogc_service.landing_page(settings)
 
 
-@router.get("/conformance", response_model=ConformanceDeclaration)
+@router.get("/conformance")
 async def conformance() -> ConformanceDeclaration:
     return ogc_service.conformance()
 
 
 @router.get(
     "/collections",
-    response_model=CollectionsResponse,
     dependencies=[Depends(require_admin)],
 )
 async def list_collections(
@@ -71,7 +69,6 @@ async def list_collections(
 
 @router.get(
     "/collections/{collection_id}",
-    response_model=CollectionDesc,
     dependencies=[Depends(require_admin)],
 )
 async def describe_collection(
@@ -79,10 +76,11 @@ async def describe_collection(
     session: AsyncSession = Depends(get_session, scope="function"),
     settings: Settings = Depends(get_settings),
 ) -> CollectionDesc:
-    collection = await collection_repo.get_by_slug(session, collection_id)
-    if collection is None:
-        raise CollectionNotFoundError(collection_id)
-    extent = await place_repo.collection_extent(session, collection.id)
+    collection = await listing_service.require_collection(session, collection_id)
+    extents = await place_repo.collection_extents(session, [collection.id])
     return ogc_service.collection_desc(
-        settings, slug=collection.slug, title=collection.title, extent_bbox=extent
+        settings,
+        slug=collection.slug,
+        title=collection.title,
+        extent_bbox=extents.get(collection.id),
     )

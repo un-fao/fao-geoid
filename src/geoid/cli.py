@@ -43,14 +43,12 @@ def run_web() -> None:
 
     port = int(os.environ.get("PORT", "8000"))
     host = os.environ.get("HOST", "0.0.0.0")
-    # WEB_CONCURRENCY>1 spawns multiple worker processes (one event loop each);
-    # on Cloud Run the simpler lever is concurrency + horizontal instances.
-    workers = int(os.environ.get("WEB_CONCURRENCY", "1"))
+    # uvicorn itself reads WEB_CONCURRENCY (worker processes, one event loop each); on
+    # Cloud Run the simpler lever is concurrency + horizontal instances.
     uvicorn.run(
         "geoid.main:app",
         host=host,
         port=port,
-        workers=workers if workers > 1 else None,
         loop="uvloop",  # fail loud if the fast wheels are missing in the runtime image
         http="httptools",
         log_level="info",

@@ -23,7 +23,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse
 from geoid import __version__
 from geoid.config import Settings
 from geoid.deps import Principal
-from geoid.domain.geometry_format import GEOJSON_MEDIA_TYPE, WKT_MEDIA_TYPE, GeometryFormat
+from geoid.domain.geometry_format import GEOJSON_MEDIA_TYPE, GeometryFormat
 from geoid.schemas.ogc import FeatureModel
 from geoid.services import ogc_service
 
@@ -32,16 +32,9 @@ class GeoJSONResponse(JSONResponse):
     media_type = GEOJSON_MEDIA_TYPE
 
 
-class WKTResponse(PlainTextResponse):
-    """Bare WKT geometry as ``text/plain`` (its own honest media type — WKT is not
-    smuggled into a JSON envelope). Used for the single-feature resolver WKT path."""
-
-    media_type = WKT_MEDIA_TYPE
-
-
 def feature_response(
     feature: FeatureModel, fmt: GeometryFormat, headers: dict[str, str] | None = None
-) -> FeatureModel | WKTResponse:
+) -> FeatureModel | PlainTextResponse:
     """Render a single feature in the negotiated format (shared by all item routes).
 
     GeoJSON returns the model unchanged (FastAPI serialises it via the route's
@@ -52,7 +45,7 @@ def feature_response(
     model-return path), so the resolver cache headers must ride in here.
     """
     if fmt is GeometryFormat.WKT:
-        return WKTResponse(
+        return PlainTextResponse(
             ogc_service.feature_to_wkt(feature),
             headers={
                 "Link": ogc_service.feature_geojson_alternate_header(feature),

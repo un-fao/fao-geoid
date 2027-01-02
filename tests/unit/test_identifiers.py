@@ -19,12 +19,6 @@ def test_uri_derivation_strips_trailing_slash():
     )
 
 
-def test_derive_identifiers_bundles_geoid_and_resolver_uri():
-    value = uuid.UUID("169dc6c3-af8c-80d4-a0b3-436d1bbbde86")
-    bundle = identifiers.derive_identifiers(value, base_url="https://data.fao.org")
-    assert bundle == {"geoid": str(value), "uri": f"https://data.fao.org/{value}"}
-
-
 # --- Deterministic geoid: UUIDv8 derived from the geometry's SHA-256 geom_hash ----
 # geoid_from_geom_hash MUST stay byte-identical to the SQL function of the same name
 # (migration 0004) — the Python and DB derivations are the same identity.

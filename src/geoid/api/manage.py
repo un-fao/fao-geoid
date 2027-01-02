@@ -16,16 +16,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from geoid.config import Settings, get_settings
 from geoid.db import get_session
 from geoid.deps import require_admin
-from geoid.repositories import collection_repo, place_repo
+from geoid.repositories import place_repo
 from geoid.schemas.collection import CollectionCreate, CollectionOut
 from geoid.schemas.place import PlaceRecord
 from geoid.services import listing_service
-from geoid.services.exceptions import CollectionNotFoundError
 
 router = APIRouter(prefix="/manage", tags=["manage"], dependencies=[Depends(require_admin)])
 
 
-@router.post("/collections", response_model=CollectionOut, status_code=status.HTTP_201_CREATED)
+@router.post("/collections", status_code=status.HTTP_201_CREATED)
 async def create_collection(
     body: CollectionCreate,
     session: AsyncSession = Depends(get_session, scope="function"),
@@ -35,7 +34,6 @@ async def create_collection(
 
 @router.get(
     "/collections",
-    response_model=list[CollectionOut],
     summary="List collections",
 )
 async def list_collections(
@@ -46,7 +44,6 @@ async def list_collections(
 
 @router.get(
     "/collections/{collection_id}/items",
-    response_model=list[PlaceRecord],
     summary="List a collection's items (sysadmin-only inventory, newest first)",
     description=(
         "Geometry-free records — an inventory of which geoids a collection holds, "
@@ -61,8 +58,6 @@ async def list_collection_items(
     session: AsyncSession = Depends(get_session, scope="function"),
     settings: Settings = Depends(get_settings),
 ) -> list[PlaceRecord]:
-    collection = await collection_repo.get_by_slug(session, collection_id)
-    if collection is None:
-        raise CollectionNotFoundError(collection_id)
+    collection = await listing_service.require_collection(session, collection_id)
     rows = await place_repo.list_by_collection(session, collection.id, limit=limit, offset=offset)
     return [PlaceRecord.from_row(row, base_url=settings.base_url_clean) for row in rows]

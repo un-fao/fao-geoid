@@ -11,7 +11,6 @@ Constraint→HTTP mapping (DB is the source of truth; switch on constraint_name)
                                               backstop
     invalid / unsupported-type / empty geom -> 422 with ST_IsValidReason
     latitude outside the CRS area of use    -> 422 naming the latitude span (ADR-012)
-    immutability (restrict_violation)       -> 409
     NUL byte in an input string (22021)     -> 422 "invalid characters in input (NUL)"
     lone surrogate in an input string       -> 422 "... (not valid UTF-8)"
     external_id too long for its index      -> 422 (54000; classified by the service)
@@ -47,7 +46,6 @@ from geoid.repositories._pg_errors import (
     CONNECT_ERRORS,
     SQLSTATE_CHARACTER_NOT_IN_REPERTOIRE,
     SQLSTATE_CHECK_VIOLATION,
-    SQLSTATE_RESTRICT_VIOLATION,
     driver_message,
     is_transient,
     is_unencodable_text,
@@ -55,19 +53,16 @@ from geoid.repositories._pg_errors import (
     sqlstate_of,
 )
 from geoid.services.exceptions import (
-    AnonymousWriteForbiddenError,
     BulkLimitExceededError,
-    CollectionForbiddenError,
+    CollectionAccessError,
     CollectionNotFoundError,
     ExternalIdTooLongError,
     GeometryInvalidError,
     GrantNotFoundError,
     LastOwnerGuardError,
-    OwnerGrantForbiddenError,
     PlaceNotFoundError,
     PublicExternalIdLookupError,
     RegistryConsistencyError,
-    WriteNotAuthorizedError,
 )
 
 logger = logging.getLogger(__name__)
@@ -156,20 +151,8 @@ def register_exception_handlers(app: FastAPI) -> None:
             reason=exc.reason,
         )
 
-    @app.exception_handler(AnonymousWriteForbiddenError)
-    async def _anon_forbidden(_: Request, exc: AnonymousWriteForbiddenError) -> JSONResponse:
-        return _error(status.HTTP_403_FORBIDDEN, str(exc), collection=exc.slug)
-
-    @app.exception_handler(WriteNotAuthorizedError)
-    async def _write_not_authorized(_: Request, exc: WriteNotAuthorizedError) -> JSONResponse:
-        return _error(status.HTTP_403_FORBIDDEN, str(exc), collection=exc.slug)
-
-    @app.exception_handler(CollectionForbiddenError)
-    async def _collection_forbidden(_: Request, exc: CollectionForbiddenError) -> JSONResponse:
-        return _error(status.HTTP_403_FORBIDDEN, str(exc), collection=exc.slug)
-
-    @app.exception_handler(OwnerGrantForbiddenError)
-    async def _owner_grant_forbidden(_: Request, exc: OwnerGrantForbiddenError) -> JSONResponse:
+    @app.exception_handler(CollectionAccessError)
+    async def _collection_access(_: Request, exc: CollectionAccessError) -> JSONResponse:
         return _error(status.HTTP_403_FORBIDDEN, str(exc), collection=exc.slug)
 
     @app.exception_handler(GrantNotFoundError)
@@ -230,11 +213,6 @@ def register_exception_handlers(app: FastAPI) -> None:
                 status.HTTP_422_UNPROCESSABLE_CONTENT,
                 "geometry violates a database check (supported-type / not-empty / ST_IsValid)",
                 constraint=constraint,
-            )
-        if sqlstate == SQLSTATE_RESTRICT_VIOLATION:
-            return _error(
-                status.HTTP_409_CONFLICT,
-                "place is immutable; corrections mint a new geoid",
             )
         # Unrecognised integrity failure — a NOT NULL violation (23502) is a server
         # bug, and pg_fields degrading to (None, None) on a driver change lands here
