@@ -7,7 +7,10 @@ Covers the two "should not happen" paths hardened in the review:
 
 from __future__ import annotations
 
+import logging
+import sys
 import uuid
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy.exc import DBAPIError, IntegrityError
@@ -363,3 +366,57 @@ async def test_classify_integrity_unknown_constraint_is_internal_error(monkeypat
     assert rejected.index == 3
     assert rejected.external_id == "ext-9"
     assert "some_unexpected_constraint" in (rejected.detail or "")
+
+
+# --- the log line of a bulk upload ------------------------------------------------
+
+
+async def _accept(*args, **kwargs):
+    return InsertResult(geoid=uuid.uuid4(), created=True)
+
+
+async def _bulk(*features):
+    return await registry_service.create_places_bulk(
+        _FakeSession(),
+        settings=Settings(),
+        principal=Principal(subject="private-subject", is_admin=True, email="a@private.org"),
+        collection=Collection(
+            id=uuid.uuid4(), catalog_id=uuid.uuid4(), slug="private-slug", public_write=True
+        ),
+        features=list(features),
+    )
+
+
+async def test_bulk_upload_logs_one_line_with_counts_and_times_only(monkeypatch, caplog):
+    monkeypatch.setattr(place_repo, "insert_place", _accept)
+    # Start, validated and inserted for each accepted row; the rejected one is never inserted.
+    clock = iter([0, 1, 11, 20, 22, 52, 60, 64])
+    monkeypatch.setattr(registry_service, "time", SimpleNamespace(perf_counter=clock.__next__))
+    caplog.set_level(logging.INFO, logger="geoid")
+
+    await _bulk({**_SQUARE, "id": "private-id"}, _SQUARE, {"type": "private-type"})
+
+    (record,) = caplog.records
+    assert record.levelno == logging.INFO
+    assert record.getMessage() == (
+        "bulk upload: received=3 accepted=2 rejected=1 validation_ms=7000 sql_ms=40000"
+    )
+
+
+async def test_broken_log_output_does_not_fail_a_bulk_upload(monkeypatch, caplog):
+    writes = []
+
+    class _BrokenPipe:
+        def write(self, line):
+            writes.append(line)
+            raise BrokenPipeError
+
+    monkeypatch.setattr(place_repo, "insert_place", _accept)
+    monkeypatch.setattr(sys, "stderr", _BrokenPipe())
+    caplog.set_level(logging.INFO, logger="geoid")
+    monkeypatch.setattr(logging.getLogger("geoid"), "handlers", [logging.StreamHandler()])
+
+    report = await _bulk(_SQUARE)
+
+    assert writes[0].startswith("bulk upload: ")
+    assert report.summary.accepted == 1
