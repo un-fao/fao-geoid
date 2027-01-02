@@ -42,8 +42,6 @@ import httpx
 from _timing import print_timings, record
 
 BASE = os.environ.get("GEOID_BASE_URL", "http://localhost:8000").rstrip("/")
-# Links/uris are minted under the server's configured public base, which can differ
-# from the URL under test (e.g. smoking the direct *.run.app URL behind the LB).
 EXPECTED_LINK_BASE = os.environ.get("GEOID_EXPECTED_LINK_BASE", "").rstrip("/") or BASE
 COLLECTION = os.environ.get("GEOID_COLLECTION", "public")
 # The server's reserved public collection: its external_id values are stored
@@ -91,17 +89,10 @@ def _get_json(
     client: httpx.Client,
     path: str,
     *,
-    expect_type: str | None = None,
     headers: dict[str, str] | None = None,
 ) -> dict:
     resp = record(f"GET {path}", client.get(f"{BASE}{path}", headers=headers or {}))
     _ensure(resp.status_code == 200, f"GET {path} → {resp.status_code}: {resp.text[:200]}")
-    if expect_type:
-        ctype = resp.headers.get("content-type", "")
-        _ensure(
-            ctype.startswith(expect_type),
-            f"GET {path} content-type {ctype!r}, expected {expect_type!r}",
-        )
     return resp.json()
 
 
@@ -128,7 +119,6 @@ def check_conformance(client: httpx.Client) -> str:
 
 
 def check_collections(client: httpx.Client) -> str:
-    # /collections is admin-gated — send the bearer token.
     ids = [
         c.get("id")
         for c in _get_json(client, "/collections", headers=_headers()).get("collections", [])
@@ -178,7 +168,6 @@ def check_bulk_resolve_miss(client: httpx.Client) -> str:
     return "unknown geoid → 200, empty features, listed in not_found"
 
 
-# Public read checks (no token, safe against production).
 READ_CHECKS: tuple[tuple[str, Callable[[httpx.Client], str]], ...] = (
     ("landing links", check_landing),
     ("conformance", check_conformance),
@@ -210,28 +199,17 @@ def _post_sentinel(client: httpx.Client, path: str, label: str) -> httpx.Respons
         label,
         client.post(f"{BASE}{path}", json=SENTINEL_FEATURE, headers=_headers()),
     )
-    if resp.status_code == 409:
-        raise CheckFailed(
-            "409 external_id conflict — the sentinel external_id exists with a "
-            "DIFFERENT geometry; was SENTINEL_FEATURE changed since the first run?"
-        )
     _ensure(resp.status_code == 201, f"{path} → {resp.status_code}: {resp.text[:200]}")
     return resp
 
 
 def _validate_single_mints(first: httpx.Response, second: httpx.Response) -> dict:
     first_body = first.json()
-    second_body = second.json()
     first_geoid = first_body.get("geoid")
-    second_geoid = second_body.get("geoid")
     _ensure(bool(first_geoid), f"first mint response has no geoid: {first.text[:200]}")
     _ensure(
-        second_geoid == first_geoid,
-        f"repeat mint geoid diverged: {second_geoid!r} != {first_geoid!r}",
-    )
-    _ensure(
         second.content == first.content,
-        "repeat mint raw body diverged — decoded JSON equality is insufficient",
+        f"repeat mint raw body diverged: {second.text[:200]} != {first.text[:200]}",
     )
     first_location = first.headers.get("Location")
     second_location = second.headers.get("Location")
@@ -338,9 +316,8 @@ def run_mint_probe(client: httpx.Client) -> list[bool]:
         # this run targeted. Dedup is global: if the sentinel geometry was first
         # minted into a DIFFERENT collection, no row exists here and this 404s —
         # re-run with GEOID_COLLECTION pointing at the incumbent's collection.
-        collection = COLLECTION
-        path = f"/collections/{collection}/external/{SENTINEL_EXTERNAL_ID}"
-        if collection == PUBLIC_COLLECTION:
+        path = f"/collections/{COLLECTION}/external/{SENTINEL_EXTERNAL_ID}"
+        if COLLECTION == PUBLIC_COLLECTION:
             resp = record(f"GET {path}", client.get(f"{BASE}{path}"))
             _ensure(resp.status_code == 400, f"expected 400, got {resp.status_code}")
             return "public collection: external_id lookup disabled → 400 (expected)"
@@ -355,11 +332,8 @@ def run_mint_probe(client: httpx.Client) -> list[bool]:
     if not results[0]:
         print("  – resolve checks skipped (mint failed)")
         return results
-    results.append(_run_check("bulk-route alias", probe_bulk))
-    if not results[-1]:
-        print("  – resolve checks skipped (bulk failed)")
-        return results
     return results + [
+        _run_check("bulk-route alias", probe_bulk),
         _run_check("resolve by geoid", probe_resolve_geoid),
         _run_check("bulk resolve (hit)", probe_resolve_bulk),
         _run_check("resolve by external_id", probe_resolve_external),
@@ -375,10 +349,7 @@ def _run_check(name: str, thunk: Callable[[], str]) -> bool:
     except CheckFailed as exc:
         print(f"✗ {name:<24} {exc}")
         return False
-    except httpx.HTTPError as exc:
-        print(f"✗ {name:<24} {type(exc).__name__}: {exc}")
-        return False
-    except ValueError as exc:
+    except (httpx.HTTPError, ValueError) as exc:
         # A non-JSON body where JSON was expected (JSONDecodeError is a ValueError).
         print(f"✗ {name:<24} {type(exc).__name__}: {exc}")
         return False

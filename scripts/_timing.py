@@ -18,8 +18,6 @@ def record(label: str, resp: httpx.Response) -> httpx.Response:
 
 
 def print_timings() -> None:
-    if not RESPONSE_TIMES:
-        return
     times = [t for _, t in RESPONSE_TIMES]
     n = len(times)
     print("\nResponse times (ms):")

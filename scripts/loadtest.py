@@ -56,12 +56,7 @@ async def _dedup(client: httpx.AsyncClient) -> httpx.Response:
     return await client.post(f"{BASE}/collections/{COLLECTION}/items", json=_DEDUP_BODY)
 
 
-# (request fn, success statuses): dedup measures the idempotent re-mint/arbiter
-# path. A duplicate signal is retired; every successful request is 201.
-SCENARIOS = {
-    "mint": (_mint, {201}),
-    "dedup": (_dedup, {201}),
-}
+SCENARIOS = {"mint": _mint, "dedup": _dedup}
 
 
 def _pct(values: list[float], p: float) -> float:
@@ -72,19 +67,19 @@ def _pct(values: list[float], p: float) -> float:
     return ordered[idx]
 
 
-async def _worker(client, fn, ok_statuses, deadline, lat, counters) -> None:
+async def _worker(client, fn, deadline, lat, counters) -> None:
     while time.perf_counter() < deadline:
         start = time.perf_counter()
         try:
             resp = await fn(client)
             lat.append((time.perf_counter() - start) * 1000)
-            counters["ok" if resp.status_code in ok_statuses else "err"] += 1
+            counters["ok" if resp.status_code == 201 else "err"] += 1
         except Exception:
             counters["err"] += 1
 
 
 async def run_scenario(name: str, concurrency: int, duration: float) -> dict:
-    fn, ok_statuses = SCENARIOS[name]
+    fn = SCENARIOS[name]
     lat: list[float] = []
     counters = {"ok": 0, "err": 0}
     limits = httpx.Limits(
@@ -97,7 +92,7 @@ async def run_scenario(name: str, concurrency: int, duration: float) -> dict:
         deadline = start + duration
         await asyncio.gather(
             *[
-                asyncio.create_task(_worker(client, fn, ok_statuses, deadline, lat, counters))
+                asyncio.create_task(_worker(client, fn, deadline, lat, counters))
                 for _ in range(concurrency)
             ]
         )
@@ -137,7 +132,6 @@ async def main() -> int:
             return 1
 
     print(f"GeoID load test → {BASE} (collection={COLLECTION})")
-    print("NOTE: local PostGIS may be amd64-emulated → numbers are a pessimistic lower bound.")
     # mint first (populates the DB), then dedup
     order = ["mint", "dedup"] if args.scenario == "all" else [args.scenario]
     for name in order:

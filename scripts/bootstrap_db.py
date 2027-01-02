@@ -17,10 +17,8 @@ Steps (each idempotent):
                      that migrate or seed would read differently from the app config
     2. role          CREATE ROLE ... LOGIN; an existing role's password is never
                      rotated unless --reset-app-password
-    3. database      GRANT role TO admin (Cloud SQL's `postgres` is not a real
-                     superuser and cannot CREATE DATABASE for a role it is not a
-                     member of), then CREATE DATABASE ... OWNER role. Refuses to
-                     adopt a pre-existing database with the wrong owner.
+    3. database      GRANT role TO admin, then CREATE DATABASE ... OWNER role. Refuses
+                     to adopt a pre-existing database with the wrong owner.
     4. harden        REVOKE CONNECT ON DATABASE ... FROM PUBLIC
     5. extensions    CREATE EXTENSION postgis, pgcrypto as the admin — on Cloud SQL
                      only `cloudsqlsuperuser` members may CREATE EXTENSION, so
@@ -76,8 +74,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 REQUIRED_EXTENSIONS = ("postgis", "pgcrypto")
 # Migration 0001's user-trigger inventory: 3 on place (after_insert,
 # block_mutation, block_truncate) + 2×2 append-only guards on geoid_registry and
-# change_log. (No BEFORE INSERT hash trigger: the dedup geom_hash lives on
-# geoid_registry, written by the app's arbiter CTE — not a trigger.)
+# change_log.
 EXPECTED_USER_TRIGGERS = 7
 
 
@@ -267,11 +264,6 @@ def _preflight_settings(cfg: BootstrapConfig):
     URL unless --skip-seed is passed. The seed step uses the env-only instance
     returned here. The migrate subprocess loads only DatabaseSettings, so it would
     not catch missing OIDC config.
-
-    The intended public collection is the ``.env`` build's slug when ``.env``
-    exists, else the env-only one. Each enabled step must write that slug: seed
-    uses the env-only build, and migration 0012 (if it runs) gets the exact
-    uppercase key with a ``public`` default, never ``.env``.
     """
     from pydantic import ValidationError
 
@@ -332,13 +324,10 @@ def _preflight_settings(cfg: BootstrapConfig):
 
 def _connect(cfg: BootstrapConfig, *, dbname: str | None = None) -> psycopg.Connection:
     # autocommit: CREATE DATABASE / CREATE ROLE cannot run inside a transaction block.
-    kwargs: dict[str, str] = {}
-    if cfg.admin_password:
-        kwargs["password"] = cfg.admin_password
-    if dbname:
-        kwargs["dbname"] = dbname
     try:
-        return psycopg.connect(cfg.admin_dsn, autocommit=True, **kwargs)
+        return psycopg.connect(  # None keeps what the DSN says
+            cfg.admin_dsn, autocommit=True, password=cfg.admin_password, dbname=dbname
+        )
     except psycopg.OperationalError as exc:
         target = dbname or "the maintenance database"
         raise StepError(
@@ -360,8 +349,8 @@ def _run(
         conn.execute(statement)
 
 
-def ensure_role(conn: psycopg.Connection, cfg: BootstrapConfig) -> bool:
-    """Create the app role if missing. Returns True when it already existed."""
+def ensure_role(conn: psycopg.Connection, cfg: BootstrapConfig) -> None:
+    """Create the app role if missing."""
     print(f"→ role {cfg.app_role!r}")
     existed = (
         conn.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (cfg.app_role,)).fetchone()
@@ -385,7 +374,6 @@ def ensure_role(conn: psycopg.Connection, cfg: BootstrapConfig) -> bool:
             print("  ✓ exists — password reset (--reset-app-password)")
     else:
         print("  ✓ exists (password untouched; pass --reset-app-password to rotate)")
-    return existed
 
 
 def ensure_database(conn: psycopg.Connection, cfg: BootstrapConfig) -> bool:
@@ -458,9 +446,6 @@ def ensure_extensions(conn: psycopg.Connection, cfg: BootstrapConfig) -> None:
     ).fetchall()
     for name, version in rows:
         print(f"  ✓ {name} {version}")
-    missing = set(REQUIRED_EXTENSIONS) - {name for name, _ in rows}
-    if missing:
-        raise StepError(f"extensions failed to install: {sorted(missing)}")
 
 
 def _load_dedup_vectors():
@@ -478,11 +463,7 @@ def _load_dedup_vectors():
 
 
 def check_hash_vectors(conn: psycopg.Connection) -> list[str]:
-    """Recompute the pinned golden-vector corpus against the DEPLOYED identity
-    recipe (``geoid_geom_hash_v2`` + the ``geoid_geom_hash_default`` wrapper).
-    Recipe v2 is engine-independent, so any drift means the deployed SQL does not
-    match the Python reference — never an engine-version artifact. Runs AFTER
-    migrate (the function must exist)."""
+    """Step 8: check the golden vectors against the deployed recipe; returns the drift."""
     print("→ identity golden vectors (deployed function ≡ Python reference)")
     vectors = _load_dedup_vectors()
     run_sql = vectors._psycopg_run_sql(conn)
@@ -527,9 +508,7 @@ def check_owner_privileges(conn: psycopg.Connection, cfg: BootstrapConfig) -> No
 
 def run_migrations(cfg: BootstrapConfig) -> None:
     print("→ migrations (`geoid migrate` as the app role, so objects are owned by it)")
-    # Subprocess, not the in-process alembic API: byte-parity with the production
-    # Cloud Run migrate job, no lru_cache'd get_settings() bleed-through, and
-    # env.py calls asyncio.run() which must own the event loop.
+    # Subprocess: the same command the production Cloud Run migrate job runs.
     # Drop every case variant: pydantic in the child matches env keys case-insensitively,
     # so a leftover lowercase key could point the migration at another database.
     given = {
@@ -669,8 +648,7 @@ def verify(cfg: BootstrapConfig) -> list[str]:
             recipe_version or "<absent>",
             recipe_version == "v2",
             f"latest dedup_recipe_stamp.recipe_version is {recipe_version!r}, expected 'v2' "
-            "— migrate to 0008 (the identity-recipe-v2 migration; it refuses a non-empty "
-            "registry — see the re-mint runbook, local-scripts/docs/DEPLOYMENT.md §15)",
+            "— migrate to 0008+ (0008 refuses a non-empty registry)",
         ),
         (
             "catalogs / collections",
@@ -722,31 +700,31 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         with _connect(cfg) as conn:
-            role_existed = ensure_role(conn, cfg)
+            ensure_role(conn, cfg)
             db_existed = ensure_database(conn, cfg)
             harden_database(conn, cfg)
 
-        if cfg.dry_run and not db_existed:
-            print(
-                f"\n[dry-run] database {cfg.app_db!r} does not exist yet — extensions, "
-                "parity check, migrations, seed and verify would follow its creation, "
-                "except the skipped steps above"
-            )
-            print("✓ dry-run complete (nothing mutated)")
-            return 0
-
         drift: list[str] = []
-        with _connect(cfg, dbname=cfg.app_db) as conn:
-            ensure_extensions(conn, cfg)
-            if role_existed or not cfg.dry_run:
+        if db_existed or not cfg.dry_run:
+            with _connect(cfg, dbname=cfg.app_db) as conn:
+                ensure_extensions(conn, cfg)
                 check_owner_privileges(conn, cfg)
+        else:
+            print(
+                f"\n[dry-run] database {cfg.app_db!r} does not exist yet — the extensions and "
+                "the owner privileges check would follow its creation"
+            )
 
         if cfg.dry_run:
-            print(
-                f"\n[dry-run] would then run `geoid migrate` (as {cfg.app_role!r}), "
-                "check the identity golden vectors against the deployed recipe, "
-                "seed the public collection, and verify, except the skipped steps above"
-            )
+            steps = ["verify"]
+            if not cfg.skip_seed:
+                steps.insert(0, "seed the public collection")
+            if not cfg.skip_migrate:
+                steps[:0] = [
+                    f"run `geoid migrate` (as {cfg.app_role!r})",
+                    "check the identity golden vectors against the deployed recipe",
+                ]
+            print(f"\n[dry-run] would then {', '.join(steps)}")
             print("✓ dry-run complete (nothing mutated)")
             return 0
 
@@ -754,8 +732,6 @@ def main(argv: list[str] | None = None) -> int:
             print("→ migrations and identity golden vectors skipped (--skip-migrate)")
         else:
             run_migrations(cfg)
-            # The vectors check validates the DEPLOYED geoid_geom_hash_v2 (recipe v2 is
-            # engine-independent), so it can only run once migrate has created it.
             with _connect(cfg, dbname=cfg.app_db) as conn:
                 drift += check_hash_vectors(conn)
         if cfg.skip_seed:

@@ -100,6 +100,10 @@ def test_single_mint_validation_requires_raw_body_and_matching_location():
     with pytest.raises(smoke_test.CheckFailed, match="raw body diverged"):
         smoke_test._validate_single_mints(first, reordered)
 
+    other_geoid = _response(raw.replace(b"abc", b"xyz"))
+    with pytest.raises(smoke_test.CheckFailed, match="xyz.* != .*abc"):
+        smoke_test._validate_single_mints(first, other_geoid)
+
     wrong_location = _response(raw, location="https://example.test/geoid/other")
     with pytest.raises(smoke_test.CheckFailed, match="Location diverged"):
         smoke_test._validate_single_mints(first, wrong_location)
@@ -184,6 +188,37 @@ def test_resolve_validation_accepts_exact_features_and_not_found():
 def test_resolve_validation_rejects_any_divergence(response, found, missing):
     with pytest.raises(smoke_test.CheckFailed):
         smoke_test._validate_resolve(response, found, missing)
+
+
+def test_resolve_probes_still_run_after_a_bulk_failure(monkeypatch, capsys):
+    monkeypatch.setattr(smoke_test, "COLLECTION", smoke_test.PUBLIC_COLLECTION)
+    monkeypatch.setattr(smoke_test, "record", lambda label, resp: resp)  # no elapsed here
+    uri = f"{smoke_test.EXPECTED_LINK_BASE}/g1"
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/bulk"):
+            return httpx.Response(500)
+        if request.url.path.endswith("/items"):
+            return httpx.Response(201, json={"geoid": "g1"}, headers={"Location": uri})
+        if request.url.path.endswith("/bulk_resolve"):
+            missing = json.loads(request.content)["geoids"][1:]
+            return httpx.Response(
+                200,
+                json={
+                    "type": "FeatureCollection",
+                    "features": [{"id": "g1"}],
+                    "not_found": missing,
+                },
+                headers={"content-type": "application/geo+json"},
+            )
+        if "/external/" in request.url.path:
+            return httpx.Response(400)
+        return httpx.Response(200, json={"properties": {"uri": uri}})
+
+    with httpx.Client(transport=httpx.MockTransport(answer)) as client:
+        results = smoke_test.run_mint_probe(client)
+
+    assert results == [True, False, True, True, True], capsys.readouterr().out
 
 
 def test_bulk_resolve_miss_runs_in_the_read_only_checks():

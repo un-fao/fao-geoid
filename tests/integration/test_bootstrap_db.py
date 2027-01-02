@@ -148,6 +148,12 @@ def test_fresh_bootstrap_then_idempotent_rerun(_postgis):
     assert "password untouched" in rerun.stdout
     assert _snapshot(_postgis, role, db) == state
 
+    preview = _run_bootstrap(_postgis, role, db, "--dry-run")
+    assert preview.returncode == 0, preview.stdout + preview.stderr
+    assert "[dry-run] CREATE EXTENSION" in preview.stdout
+    assert "held via ownership" in preview.stdout
+    assert "does not exist yet" not in preview.stdout
+
 
 def test_rerun_never_silently_rotates_the_password(_postgis):
     role, db = "geoid_pwcheck", "geoid_pwcheckdb"
@@ -198,6 +204,14 @@ def test_wrong_owner_database_is_refused(_postgis):
     assert owner == "geoid"  # untouched — the script must not auto-adopt
 
 
+def test_dry_run_leaves_out_the_skipped_steps(_postgis):
+    result = _run_bootstrap(
+        _postgis, "geoid_dry", "geoid_drydb", "--dry-run", "--skip-migrate", "--skip-seed"
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "would then verify\n" in result.stdout
+
+
 def test_dry_run_mutates_nothing(_postgis):
     role, db = "geoid_dry", "geoid_drydb"
 
@@ -205,6 +219,12 @@ def test_dry_run_mutates_nothing(_postgis):
     assert result.returncode == 0, result.stdout + result.stderr
     assert "[dry-run]" in result.stdout
     assert "nothing mutated" in result.stdout
+    assert f"database {db!r} does not exist yet" in result.stdout
+    assert "the extensions and the owner privileges check would follow" in result.stdout
+    assert (
+        f"would then run `geoid migrate` (as {role!r}), check the identity golden vectors against "
+        "the deployed recipe, seed the public collection, verify\n"
+    ) in result.stdout
 
     role_exists = _admin_scalar(
         _postgis, "SELECT count(*) FROM pg_roles WHERE rolname = %s", (role,)
