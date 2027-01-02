@@ -47,9 +47,10 @@ Bulk's `_mint_one` returns `BulkAccepted` where it used to return
 One guard survives and must not be simplified away: if the repo cannot resolve an incumbent
 collection for a loser (`collection_slug is None` — genuine registry/recipe drift), the service
 still raises `RegistryConsistencyError` → a structured 500. Returning a 201 whose geoid does not
-resolve would be strictly worse than an error. `place_repo._resolve_incumbent` keeps its bounded
-retry for the same reason: without it, the concurrent pre-commit window would produce spurious 500s
-from that guard.
+resolve would be strictly worse than an error. `place_repo._resolve_incumbent` keeps its re-read
+for the same reason: without it, losing to a winner that commits during the insert would produce
+spurious 500s from that guard. One re-read is enough, because `ON CONFLICT DO NOTHING` waits for
+that winner to finish.
 
 ### 2. `MintResponse` drops `collection`
 

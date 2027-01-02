@@ -10,14 +10,13 @@ the ``place`` leg still raises 23505 (mapped to 409 by constraint name) and roll
 the whole statement — including the registry row — back. When the place row is
 not written the geoid is still derived in-statement from the geometry (race-free)
 and the mint is idempotent; only the incumbent's collection slug is read back from
-``geoid_registry`` (via the same ``geoid_geom_hash_default`` wrapper, with a
-bounded retry for the rare concurrent pre-commit window), as the service's proof
+``geoid_registry`` (via the same ``geoid_geom_hash_default`` wrapper, with one
+re-read when a concurrent winner committed mid-statement), as the service's proof
 that the returned geoid actually resolves.
 """
 
 from __future__ import annotations
 
-import asyncio
 import json
 import uuid
 from dataclasses import dataclass
@@ -28,12 +27,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 # Geometry built identically everywhere: GeoJSON -> geometry, SRID pinned to 4326.
 _GEOM_EXPR = "ST_SetSRID(ST_GeomFromGeoJSON(:geojson), 4326)"
-
-# Concurrent-loser incumbent recovery: on the rare pre-commit miss (the in-statement
-# LEFT JOIN ran before the winner committed) re-snapshot under READ COMMITTED a few
-# times. ~60ms worst case, paid ONLY on that miss; the geoid itself never waits.
-_INCUMBENT_SLUG_RETRIES = 3
-_INCUMBENT_SLUG_BACKOFF_S = 0.02
 
 
 @dataclass(frozen=True)
@@ -89,27 +82,21 @@ async def geometry_invalid_reason(session: AsyncSession, geojson: str) -> str:
 
 
 async def _resolve_incumbent(session: AsyncSession, geojson: str) -> str | None:
-    """Re-read the incumbent's collection slug until the winner's row is visible.
+    """Re-read the incumbent's collection slug after losing to a concurrent winner.
 
-    Paid ONLY on the rare concurrent pre-commit miss, where the in-statement LEFT
-    JOIN couldn't yet see the winner's not-yet-committed registry row. Each execute
-    starts a fresh statement snapshot under READ COMMITTED, so a bounded retry
-    catches the winner's commit; the geoid is already derived in-statement and never
-    depends on this. Without the retry that window would raise spurious 500s from
-    the service's drift guard. Returns None if the row never appears (genuine
-    recipe drift).
+    The in-statement LEFT JOIN misses a winner that committed after the statement's
+    snapshot. One re-read is enough: ``ON CONFLICT DO NOTHING`` waits for an
+    uncommitted winner to finish and skips the row only if it committed, so the fresh
+    snapshot this statement takes under READ COMMITTED always shows it. Without the
+    re-read that window would raise spurious 500s from the service's drift guard.
+    Returns None on genuine recipe drift.
     """
     stmt = text(
         "SELECT c.slug "
         "FROM geoid_registry r JOIN collection c ON c.id = r.collection_id "
         f"WHERE r.geom_hash = geoid_geom_hash_default({_GEOM_EXPR})"
     )
-    for _ in range(_INCUMBENT_SLUG_RETRIES):
-        row = (await session.execute(stmt, {"geojson": geojson})).first()
-        if row is not None:
-            return str(row[0])
-        await asyncio.sleep(_INCUMBENT_SLUG_BACKOFF_S)
-    return None
+    return (await session.execute(stmt, {"geojson": geojson})).scalar_one_or_none()
 
 
 async def insert_place(
@@ -145,12 +132,11 @@ async def insert_place(
     every post-0004 loser, but self-correcting against a legacy/drifted row whose
     stored geoid predates deterministic derivation — the returned geoid must be one
     that actually resolves. Only the incumbent's collection can be missing, in the narrow
-    concurrent pre-commit window where the in-statement ``LEFT JOIN`` ran before the
-    winner committed; ``_resolve_incumbent`` re-snapshots under READ COMMITTED
-    with a bounded retry to recover it. If it still never appears (genuine recipe
-    drift) the result carries ``collection_slug=None`` and the service raises
-    ``RegistryConsistencyError`` (a structured 500) — the repo reports the fact, it
-    does not decide the HTTP outcome. This retry relies on READ COMMITTED taking a
+    concurrent window where the statement's snapshot predates the winner's commit;
+    ``_resolve_incumbent`` re-reads it in a fresh snapshot. If it is still missing
+    (genuine recipe drift) the result carries ``collection_slug=None`` and the service
+    raises ``RegistryConsistencyError`` (a structured 500) — the repo reports the fact,
+    it does not decide the HTTP outcome. The re-read relies on READ COMMITTED taking a
     fresh snapshot per statement; it breaks under REPEATABLE READ.
 
     Dual-violation precedence: when a submission duplicates BOTH the geometry and
@@ -211,10 +197,10 @@ async def insert_place(
 
     # Dedup loser: the geoid above is the deterministic incumbent geoid (derived
     # in-statement, never null). Only the incumbent's collection can lag — NULL in
-    # the rare concurrent pre-commit window where the LEFT JOIN ran before the
-    # winner committed — so re-read it with a bounded retry. If it still never
-    # appears (genuine recipe drift) report the fact with collection_slug=None; the
-    # service decides the HTTP outcome (RegistryConsistencyError → structured 500).
+    # the rare concurrent window where the statement's snapshot predates the winner's
+    # commit — so re-read it once. If it is still missing (genuine recipe drift)
+    # report the fact with collection_slug=None; the service decides the HTTP outcome
+    # (RegistryConsistencyError → structured 500).
     slug = row[2] if row[2] is not None else await _resolve_incumbent(session, geojson)
     return InsertResult(geoid=geoid, created=False, collection_slug=slug)
 
