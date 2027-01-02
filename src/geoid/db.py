@@ -119,6 +119,8 @@ async def get_session() -> AsyncIterator[AsyncSession]:
             yield session
             await session.commit()
         except Exception:
+            # Closing the session also rolls back, but when that rollback fails on an open
+            # connection, close() alone would not give the connection back to the pool.
             await session.rollback()
             raise
 
