@@ -38,27 +38,11 @@ async def test_initial_stamp_row_exists_with_v1(session):
     assert row.stamped_at is not None
 
 
-async def test_latest_stamp_row_is_recipe_v2(session):
-    # Migration 0008 (identity recipe v2) appends the current-recipe row: the
-    # LATEST row answers "which recipe are the stored hashes valid under?".
-    row = (
-        await session.execute(
-            text(
-                "SELECT recipe_version, stamped_by, note "
-                "FROM dedup_recipe_stamp ORDER BY id DESC LIMIT 1"
-            )
-        )
-    ).one()
-    assert row.recipe_version == "v2"
-    assert row.stamped_by == "migration:0008"
-    assert "engine-independent" in row.note
-
-
 async def test_stamp_versions_match_live_stack(session):
     stamp = (
         await session.execute(
             text(
-                "SELECT postgis_version, geos_version, postgis_full "
+                "SELECT postgis_version, geos_version, postgis_full, stamped_by, note "
                 "FROM dedup_recipe_stamp ORDER BY id DESC LIMIT 1"
             )
         )
@@ -74,6 +58,8 @@ async def test_stamp_versions_match_live_stack(session):
     assert stamp.postgis_version == live.lib
     assert stamp.geos_version == live.geos
     assert stamp.postgis_full == live.full
+    assert stamp.stamped_by == "migration:0008"
+    assert "engine-independent" in stamp.note
 
 
 async def test_stamp_table_has_no_triggers_and_inventory_unchanged(session):

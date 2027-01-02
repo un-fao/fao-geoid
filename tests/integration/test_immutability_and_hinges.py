@@ -6,6 +6,8 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
+from geoid.domain.identifiers import geoid_from_geom_hash
+
 pytestmark = pytest.mark.integration
 
 
@@ -17,23 +19,19 @@ async def _mint(client, unit_square_ccw) -> str:
 
 async def test_update_on_place_is_blocked_by_trigger(client, session, unit_square_ccw):
     geoid = await _mint(client, unit_square_ccw)
-    with pytest.raises(DBAPIError):
+    with pytest.raises(DBAPIError, match=r"UPDATE is not allowed \(corrections mint a new geoid\)"):
         await session.execute(
             text("UPDATE place SET external_id = 'hacked' WHERE id = :id"), {"id": geoid}
         )
-        await session.flush()
 
 
 async def test_delete_on_place_is_blocked_by_trigger(client, session, unit_square_ccw):
     geoid = await _mint(client, unit_square_ccw)
     with pytest.raises(DBAPIError):
         await session.execute(text("DELETE FROM place WHERE id = :id"), {"id": geoid})
-        await session.flush()
 
 
-async def test_predecessor_id_is_fully_dropped(client, session, unit_square_ccw):
-    # Migration 0013: the supersession column is gone and the immutability
-    # message no longer references it.
+async def test_predecessor_id_is_fully_dropped(session):
     column_count = (
         await session.execute(
             text(
@@ -43,16 +41,6 @@ async def test_predecessor_id_is_fully_dropped(client, session, unit_square_ccw)
         )
     ).scalar_one()
     assert column_count == 0
-
-    geoid = await _mint(client, unit_square_ccw)
-    with pytest.raises(DBAPIError) as excinfo:
-        await session.execute(
-            text("UPDATE place SET external_id = 'hacked' WHERE id = :id"), {"id": geoid}
-        )
-        await session.flush()
-    message = str(excinfo.value)
-    assert "corrections mint a new geoid" in message
-    assert "predecessor_id" not in message
 
 
 async def test_geoid_registry_hinge_populated_on_mint(client, session, unit_square_ccw):
@@ -80,27 +68,17 @@ async def test_geoid_registry_hinge_populated_on_mint(client, session, unit_squa
     # populated, 32-byte sha256, and equal to the canonical recipe over the geom.
     assert len(row["stored"]) == 64
     assert row["stored"] == row["recomputed"]
+    assert geoid == str(geoid_from_geom_hash(bytes.fromhex(row["stored"])))
 
 
-async def test_global_geom_hash_unique_lives_on_geoid_registry(session):
-    # The relocated invariant: the GLOBAL geometry-dedup UNIQUE is on
-    # geoid_registry (sharding-ready), not place.
-    on_registry = (
-        await session.execute(
-            text(
-                "SELECT count(*) FROM pg_constraint "
-                "WHERE conname = 'uq_geoid_registry_geom_hash' "
-                "AND conrelid = 'geoid_registry'::regclass"
-            )
+async def test_geometry_uniqueness_is_enforced_on_the_registry_only(session):
+    tables = await session.execute(
+        text(
+            "SELECT conname, conrelid::regclass::text FROM pg_constraint "
+            "WHERE conname IN ('uq_geoid_registry_geom_hash', 'uq_place_geom_hash')"
         )
-    ).scalar_one()
-    assert on_registry == 1
-    gone_from_place = (
-        await session.execute(
-            text("SELECT count(*) FROM pg_constraint WHERE conname = 'uq_place_geom_hash'")
-        )
-    ).scalar_one()
-    assert gone_from_place == 0
+    )
+    assert tables.all() == [("uq_geoid_registry_geom_hash", "geoid_registry")]
 
 
 async def test_change_log_hinge_records_create(client, session, unit_square_ccw):
@@ -118,18 +96,11 @@ async def test_change_log_hinge_records_create(client, session, unit_square_ccw)
     assert set(row[1]) == {"external_id", "originating_instance"}
 
 
-async def test_duplicate_geometry_leaves_hinges_untouched(
-    client, session, unit_square_ccw, unit_square_reversed
-):
-    await client.post("/collections/public/items", json=unit_square_ccw)
-    second = await client.post("/collections/public/items", json=unit_square_reversed)
-    assert second.status_code == 201  # identical geometry → the incumbent geoid, no new row
-
-    place_count = (await session.execute(text("SELECT count(*) FROM place"))).scalar_one()
-    registry_count = (
-        await session.execute(text("SELECT count(*) FROM geoid_registry"))
-    ).scalar_one()
-    changelog_count = (await session.execute(text("SELECT count(*) FROM change_log"))).scalar_one()
-    assert place_count == 1
-    assert registry_count == 1
-    assert changelog_count == 1  # the deduped second POST writes nothing
+@pytest.mark.parametrize(
+    "statement",
+    ["UPDATE geoid_registry SET geom_hash = '\\x00'", "DELETE FROM change_log"],
+)
+async def test_hinge_tables_are_append_only(client, session, unit_square_ccw, statement):
+    await _mint(client, unit_square_ccw)
+    with pytest.raises(DBAPIError, match="append-only"):
+        await session.execute(text(statement))

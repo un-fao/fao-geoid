@@ -2,11 +2,8 @@
 literal inside migration 0008's ``geoid_quantize_v2`` and the Python reference's
 ``geometry_identity.SCALE``.
 
-The app never passes a grid/scale to the DB (v1's grid parameter is gone) and no
-runtime setting carries it; the lattice is a frozen recipe constant. This test
-keeps the two from drifting apart: a retune must move both, as a migration event
-— under v2 an *identity-version* event, since the geoid is derived from the
-lattice.
+The lattice is a frozen recipe constant: a retune must move both, as an
+identity-version event, since the geoid is derived from it.
 """
 
 from __future__ import annotations

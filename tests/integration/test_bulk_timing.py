@@ -5,9 +5,10 @@ synchronous bulk request, 4000 at the deployed setting).
 
 This is a smoke GATE, not a benchmark: the ceiling is deliberately generous (the
 deployed request window is 600s on a faster machine than an emulated CI container)
-so it only trips on a pathological regression — e.g. the hash accidentally becoming
-quadratic — never on ordinary machine noise. The measured duration is printed for
-the deploy-time record.
+so it only trips when the cost per feature or per request grows many times over,
+never on ordinary machine noise. Its geometries are small, so it says nothing about
+how the hash scales with vertices: ``test_identity_differential.py`` times that. The
+measured duration is printed for the deploy-time record.
 """
 
 from __future__ import annotations

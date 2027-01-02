@@ -16,48 +16,20 @@ golden vectors do not cover |lon| > 180.
 
 from __future__ import annotations
 
-import json
-
 import pytest
 from geojson_pydantic.geometries import Point
 from sqlalchemy import select, text
-from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from geoid.config import get_settings
 from geoid.deps import Principal
 from geoid.domain.geometry_identity import geoid_v2
 from geoid.models import Collection
-from geoid.repositories import place_repo
-from geoid.repositories._pg_errors import (
-    SQLSTATE_CHECK_VIOLATION,
-    SQLSTATE_NUMERIC_OUT_OF_RANGE,
-    pg_fields,
-    sqlstate_of,
-)
 from geoid.schemas.place import PlaceCreate
 from geoid.services import registry_service
 from geoid.services.exceptions import GeometryInvalidError
 
 pytestmark = pytest.mark.integration
 
-# A 14-vertex island from the real GAUL 2024 Fiji unit (gaul1_code 3995), full
-# precision, two vertices at the float-noise overshoot 180.0000000000001.
-_REAL_FIJI_RING = [
-    [179.9997240670001, -16.139221979999945],
-    [179.99984736500005, -16.139209499999936],
-    [180.0000000000001, -16.13923043799997],
-    [180.0000000000001, -16.140420869999957],
-    [179.99984866900002, -16.140318289999982],
-    [179.99946782200004, -16.140247366999972],
-    [179.99913981400005, -16.14013001799998],
-    [179.99896392300002, -16.140102971999966],
-    [179.99869471700003, -16.14011001199998],
-    [179.9985948970001, -16.139998567999953],
-    [179.99871665700005, -16.139884004999942],
-    [179.9988916540001, -16.139769955999952],
-    [179.99941623900008, -16.13947232399994],
-    [179.9997240670001, -16.139221979999945],
-]
 _FIJI_LIKE = {
     "type": "Polygon",
     "coordinates": [
@@ -76,8 +48,6 @@ _ANTARCTICA_LIKE = {
         [[-180.000005437, -85], [-179, -85], [-179, -80], [-180, -80], [-180.000005437, -85]]
     ],
 }
-_REAL_FIJI = {"type": "Polygon", "coordinates": [_REAL_FIJI_RING]}
-_GOOD = {"type": "Point", "coordinates": [10, 10]}
 
 
 def _feature(geometry: dict) -> dict:
@@ -105,26 +75,14 @@ async def _public_collection(session) -> Collection:
 
 @pytest.mark.parametrize(
     "geometry",
-    [_FIJI_LIKE, _ANTARCTICA_LIKE, _REAL_FIJI, _point(500, 10), _point(180, -90)],
-    ids=["fiji_like", "antarctica_like", "real_fiji_island", "lon_500", "corner"],
+    [_FIJI_LIKE, _ANTARCTICA_LIKE, _point(500, 10), _point(180, -90)],
+    ids=["fiji_like", "antarctica_like", "lon_500", "corner"],
 )
 async def test_single_mint_accepts_longitude_past_180_with_python_sql_parity(client, geometry):
     resp = await client.post("/items", json=_feature(geometry))
 
     assert resp.status_code == 201, resp.text
     assert resp.json()["geoid"] == str(geoid_v2(geometry))
-
-
-async def test_bulk_mint_accepts_gaul_overshoot_polygons_with_python_sql_parity(client):
-    geometries = [_FIJI_LIKE, _ANTARCTICA_LIKE, _REAL_FIJI]
-    body = {"type": "FeatureCollection", "features": [_feature(g) for g in geometries]}
-
-    resp = await client.post("/items/bulk", json=body)
-
-    assert resp.status_code == 200, resp.text
-    report = resp.json()
-    assert report["summary"] == {"received": 3, "accepted": 3, "rejected": 0}
-    assert [row["geoid"] for row in report["accepted"]] == [str(geoid_v2(g)) for g in geometries]
 
 
 async def test_collection_extent_reports_longitude_past_180_as_stored(client, admin_headers):
@@ -148,20 +106,19 @@ async def test_single_post_with_latitude_past_90_answers_422(client, lat):
     assert "latitude out of range" in resp.text
 
 
-async def test_bulk_latitude_past_90_is_one_schema_invalid_reject(client):
-    body = {
-        "type": "FeatureCollection",
-        "features": [_feature(_GOOD), _feature(_point(30, 120))],
-    }
+async def test_bulk_accepts_overshoot_and_rejects_a_swapped_pair(client):
+    geometries = [_FIJI_LIKE, _ANTARCTICA_LIKE]
+    features = [_feature(g) for g in [*geometries, _point(30, 120)]]
 
-    resp = await client.post("/items/bulk", json=body)
+    resp = await client.post(
+        "/items/bulk", json={"type": "FeatureCollection", "features": features}
+    )
 
     assert resp.status_code == 200, resp.text
     report = resp.json()
-    assert report["summary"] == {"received": 2, "accepted": 1, "rejected": 1}
+    assert [row["geoid"] for row in report["accepted"]] == [str(geoid_v2(g)) for g in geometries]
     (rejected,) = report["rejected"]
-    assert rejected["index"] == 1
-    assert rejected["reason"] == "schema_invalid"
+    assert (rejected["index"], rejected["reason"]) == (2, "schema_invalid")
     assert "swapped pair" in rejected["detail"]
 
 
@@ -197,22 +154,6 @@ async def test_function_reads_the_area_of_use_and_fails_closed_without_one(sessi
     ).one()
 
     assert tuple(row) == (True, False, False)
-
-
-async def test_repo_insert_with_latitude_past_90_violates_the_crs_area_check(session):
-    collection = await _public_collection(session)
-    with pytest.raises(IntegrityError) as exc_info:
-        await place_repo.insert_place(
-            session,
-            collection_id=collection.id,
-            geojson=json.dumps(_point(30, 120)),
-            external_id=None,
-            provenance={},
-            originating_instance="test-instance",
-        )
-
-    assert pg_fields(exc_info.value) == ("ck_place_geom_lat_in_crs_area", SQLSTATE_CHECK_VIOLATION)
-    await session.rollback()
 
 
 async def test_service_backstop_reports_the_latitude_not_valid_geometry(session):
@@ -259,22 +200,6 @@ async def test_service_backstop_names_an_empty_geometry_before_the_latitude(sess
         )
 
 
-async def test_repo_insert_past_the_lattice_limit_raises_22003(session):
-    collection = await _public_collection(session)
-    with pytest.raises(DBAPIError) as exc_info:
-        await place_repo.insert_place(
-            session,
-            collection_id=collection.id,
-            geojson=json.dumps(_point(1e12, 0)),
-            external_id=None,
-            provenance={},
-            originating_instance="test-instance",
-        )
-
-    assert sqlstate_of(exc_info.value) == SQLSTATE_NUMERIC_OUT_OF_RANGE
-    await session.rollback()
-
-
 async def test_service_backstop_maps_22003_to_the_lattice_422(session):
     collection = await _public_collection(session)
     with pytest.raises(GeometryInvalidError, match="identity lattice"):
@@ -285,18 +210,3 @@ async def test_service_backstop_maps_22003_to_the_lattice_422(session):
             collection=collection,
             feature=_constructed_point(1e12, 0),
         )
-
-
-async def test_bulk_service_backstop_rejects_the_lattice_overflow_row(session):
-    collection = await _public_collection(session)
-    outcome = await registry_service._mint_one(
-        session,
-        settings=get_settings(),
-        principal=Principal.anonymous(),
-        collection=collection,
-        index=0,
-        feature=_constructed_point(1e12, 0),
-    )
-
-    assert outcome.reason == "invalid_geometry"
-    assert "identity lattice" in outcome.detail

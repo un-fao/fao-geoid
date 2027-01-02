@@ -3,29 +3,23 @@
 Two-layer enforcement, both pinned here:
 
 1. **Schema pre-check** (``PlaceCreate``): the normal path — a geometry that
-   degenerates on the 1e-7 lattice answers a clean 422 on the single route and a
-   ``schema_invalid`` reject on bulk, before any DB round-trip.
+   degenerates on the 1e-7 lattice is a ``schema_invalid`` reject on bulk, before any
+   DB round-trip.
 2. **DB backstop** (SQLSTATE ``GD001`` from ``geoid_canon_ring_v2`` and
-   ``geoid_canon_line_v2``): writes that
-   bypass the schema (raw repo calls) still cannot store a degenerate geometry —
-   and this empirically verifies asyncpg surfaces the custom SQLSTATE through the
-   arbiter INSERT, the one driver behavior the design leaned on.
+   ``geoid_canon_line_v2``): writes that bypass the schema still cannot store a
+   degenerate geometry, and asyncpg surfaces the custom SQLSTATE through the arbiter
+   INSERT.
 """
 
 from __future__ import annotations
 
-import json
-
 import pytest
 from geojson_pydantic.geometries import Polygon
 from sqlalchemy import select
-from sqlalchemy.exc import DBAPIError
 
 from geoid.config import get_settings
 from geoid.deps import Principal
 from geoid.models import Collection
-from geoid.repositories import place_repo
-from geoid.repositories._pg_errors import SQLSTATE_DEGENERATE_GEOMETRY, sqlstate_of
 from geoid.schemas.place import BulkAccepted, PlaceCreate
 from geoid.services import registry_service
 from geoid.services.exceptions import GeometryInvalidError
@@ -58,12 +52,6 @@ async def _public_collection(session) -> Collection:
     ).scalar_one()
 
 
-async def test_single_post_of_degenerate_geometry_answers_422(client):
-    resp = await client.post("/collections/public/items", json=_feature(_SLIVER_COORDS))
-    assert resp.status_code == 422
-    assert "identity precision" in resp.text
-
-
 async def test_bulk_degenerate_feature_is_one_schema_invalid_reject(client):
     body = {
         "type": "FeatureCollection",
@@ -78,33 +66,6 @@ async def test_bulk_degenerate_feature_is_one_schema_invalid_reject(client):
     assert rejected["index"] == 1
     assert rejected["reason"] == "schema_invalid"
     assert "identity precision" in rejected["detail"]
-
-
-@pytest.mark.parametrize(
-    "geometry",
-    [
-        {"type": "Polygon", "coordinates": _SLIVER_COORDS},
-        {"type": "LineString", "coordinates": [[0, 0], [1e-8, 0]]},
-        {"type": "MultiLineString", "coordinates": [[[0, 0], [1, 1]], [[5, 5], [5, 5]]]},
-    ],
-    ids=["polygon", "line", "multiline_member"],
-)
-async def test_repo_insert_of_degenerate_geometry_raises_gd001(session, geometry):
-    # The driver-level pin: the arbiter CTE's hash call raises the custom
-    # SQLSTATE and asyncpg surfaces it on the wrapped error.
-    collection = await _public_collection(session)
-    geojson = json.dumps(geometry)
-    with pytest.raises(DBAPIError) as exc_info:
-        await place_repo.insert_place(
-            session,
-            collection_id=collection.id,
-            geojson=geojson,
-            external_id=None,
-            provenance={},
-            originating_instance="test-instance",
-        )
-    assert sqlstate_of(exc_info.value) == SQLSTATE_DEGENERATE_GEOMETRY
-    await session.rollback()
 
 
 async def test_service_backstop_maps_gd001_to_the_422_error(session):

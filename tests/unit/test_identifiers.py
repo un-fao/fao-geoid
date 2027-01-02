@@ -28,38 +28,21 @@ def test_uri_derivation_strips_trailing_slash():
 _BASELINE_UNIT_SQUARE_SHA256 = "169dc6c3af8c30d4a0b3436d1bbbde865626ff1d7e48195b14fcf563dc4663c1"
 
 
-def test_geoid_from_geom_hash_is_version_8_and_rfc4122_variant():
-    geoid = identifiers.geoid_from_geom_hash(bytes.fromhex(_BASELINE_UNIT_SQUARE_SHA256))
-    assert geoid.version == 8
-    assert geoid.variant == uuid.RFC_4122
-
-
-def test_geoid_from_geom_hash_is_deterministic():
-    digest = bytes.fromhex(_BASELINE_UNIT_SQUARE_SHA256)
-    assert identifiers.geoid_from_geom_hash(digest) == identifiers.geoid_from_geom_hash(digest)
-
-
-def test_geoid_from_geom_hash_known_answer():
+@pytest.mark.parametrize(
+    ("digest", "geoid"),
+    [
+        (_BASELINE_UNIT_SQUARE_SHA256, "169dc6c3-af8c-80d4-a0b3-436d1bbbde86"),
+        # Here both stamps change bits, and the digest's second half is the other value.
+        ("ff" * 16 + "00" * 16, "ffffffff-ffff-8fff-bfff-ffffffffffff"),
+        ("00" * 16 + "ff" * 16, "00000000-0000-8000-8000-000000000000"),
+    ],
+)
+def test_geoid_from_geom_hash_known_answer(digest, geoid):
     # Pins the exact byte layout (first 16 bytes of the SHA-256, version=8 + variant
     # stamped) so any change to the stamping surfaces as identity drift.
-    geoid = identifiers.geoid_from_geom_hash(bytes.fromhex(_BASELINE_UNIT_SQUARE_SHA256))
-    assert str(geoid) == "169dc6c3-af8c-80d4-a0b3-436d1bbbde86"
-
-
-def test_geoid_from_geom_hash_distinct_digests_give_distinct_geoids():
-    a = identifiers.geoid_from_geom_hash(bytes.fromhex("00" * 32))
-    b = identifiers.geoid_from_geom_hash(bytes.fromhex("ff" * 32))
-    assert a != b
-
-
-def test_geoid_from_geom_hash_uses_only_first_16_bytes():
-    # The geoid is a 128-bit truncation: bytes past the 16th never affect it.
-    prefix = "11" * 16
-    geoid_a = identifiers.geoid_from_geom_hash(bytes.fromhex(prefix + "00" * 16))
-    geoid_b = identifiers.geoid_from_geom_hash(bytes.fromhex(prefix + "ff" * 16))
-    assert geoid_a == geoid_b
+    assert str(identifiers.geoid_from_geom_hash(bytes.fromhex(digest))) == geoid
 
 
 def test_geoid_from_geom_hash_rejects_short_input():
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="at least 16 bytes"):
         identifiers.geoid_from_geom_hash(b"\x00" * 15)

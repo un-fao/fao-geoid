@@ -1,19 +1,4 @@
-"""Migration 0007 hardening — the DB holds the invariants the app enforces.
-
-- 2D-only (M3): a Z geometry written PAST the app layer (raw SQL) is rejected by
-  the ``geometry(Geometry, 4326)`` column typmod itself — no CHECK needed; this
-  pins the schema-level rejection empirically (ADR-006).
-- ``ck_collection_grant_email_normalized``: a write bypassing ``grant_repo._norm``
-  cannot create case/whitespace-duplicate grants (M4).
-- EVERY geoid_* SQL function (the 0007 four, minus the v1 hash 0008 dropped, plus
-  the five v2 recipe functions, 0014's latitude-bounds CHECK function, 0015's
-  least-rotation helper and 0016's line function) is PARALLEL SAFE with a pinned search_path — the
-  set is asserted explicitly so a new function can't ship without the attributes;
-  the golden-vector + deterministic-geoid suites pin the output bytes (M6/L13).
-- The dead 0002 paging index is gone (M17).
-- The engine runs READ COMMITTED — the stated dependency of
-  ``place_repo._resolve_incumbent``'s re-read (L13).
-"""
+"""Migration 0007 hardening — the DB holds the invariants the app enforces."""
 
 from __future__ import annotations
 
@@ -26,10 +11,7 @@ from geoid.repositories._pg_errors import pg_fields
 
 pytestmark = pytest.mark.integration
 
-# The complete expected inventory of geoid_* SQL functions after 0016: the
-# 0004/0007 stamping pair + the flipped wrapper + the five v2 recipe functions,
-# plus 0014's latitude CHECK function (ADR-012), 0015's least-rotation helper and 0016's line function (ADR-013). The v1 geoid_geom_hash(geometry,
-# float8) is dropped by 0008.
+# Every geoid_* SQL function expected at head; add new ones here.
 _IDENTITY_FUNCTIONS = {
     "geoid_geom_hash_default",
     "geoid_from_geom_hash",
