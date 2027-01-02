@@ -49,6 +49,47 @@ _SUPPORTED_GEOM_TYPES = (
 )
 
 
+# Built once: text() parses the bind parameters on every call, which a 4,000-feature
+# bulk upload would repeat per row.
+_INSERT_STMT = text(
+    f"""
+    WITH calc AS MATERIALIZED (
+        -- Inlining would compute the geometry hash again for geoid_from_geom_hash.
+        SELECT g, geoid_geom_hash_default(g) AS h
+        FROM (SELECT {_GEOM_EXPR} AS g) src
+    ),
+    ids AS (
+        SELECT g, h, geoid_from_geom_hash(h) AS geoid FROM calc
+    ),
+    arb AS (
+        INSERT INTO geoid_registry (geoid, place_id, collection_id, geom_hash)
+        SELECT geoid, geoid, :collection_id, h FROM ids
+        ON CONFLICT ON CONSTRAINT uq_geoid_registry_geom_hash DO NOTHING
+        RETURNING geoid
+    ),
+    ins AS (
+        INSERT INTO place (
+            id, collection_id, geom, external_id, provenance,
+            originating_instance
+        )
+        SELECT
+            i.geoid, :collection_id, i.g, :external_id,
+            CAST(:provenance AS jsonb), :originating_instance
+        FROM ids i
+        JOIN arb a ON a.geoid = i.geoid
+        RETURNING id
+    )
+    SELECT
+        COALESCE(r.geoid, i.geoid) AS geoid,
+        EXISTS (SELECT 1 FROM ins) AS created,
+        c.slug AS incumbent_slug
+    FROM ids i
+    LEFT JOIN geoid_registry r ON r.geom_hash = i.h
+    LEFT JOIN collection c ON c.id = r.collection_id
+    """
+)
+
+
 async def geometry_invalid_reason(session: AsyncSession, geojson: str) -> str:
     """Human-readable reason a geometry failed the DB CHECK — ERROR PATH ONLY.
 
@@ -146,43 +187,6 @@ async def insert_place(
     (the incumbent geoid, 201) rather than the external_id 409. Pinned by
     ``test_review_fixes.py::test_dual_geometry_and_external_id_duplicate_yields_incumbent_geoid``.
     """
-    insert_stmt = text(
-        f"""
-        WITH calc AS MATERIALIZED (
-            -- Inlining would compute the geometry hash again for geoid_from_geom_hash.
-            SELECT g, geoid_geom_hash_default(g) AS h
-            FROM (SELECT {_GEOM_EXPR} AS g) src
-        ),
-        ids AS (
-            SELECT g, h, geoid_from_geom_hash(h) AS geoid FROM calc
-        ),
-        arb AS (
-            INSERT INTO geoid_registry (geoid, place_id, collection_id, geom_hash)
-            SELECT geoid, geoid, :collection_id, h FROM ids
-            ON CONFLICT ON CONSTRAINT uq_geoid_registry_geom_hash DO NOTHING
-            RETURNING geoid
-        ),
-        ins AS (
-            INSERT INTO place (
-                id, collection_id, geom, external_id, provenance,
-                originating_instance
-            )
-            SELECT
-                i.geoid, :collection_id, i.g, :external_id,
-                CAST(:provenance AS jsonb), :originating_instance
-            FROM ids i
-            JOIN arb a ON a.geoid = i.geoid
-            RETURNING id
-        )
-        SELECT
-            COALESCE(r.geoid, i.geoid) AS geoid,
-            EXISTS (SELECT 1 FROM ins) AS created,
-            c.slug AS incumbent_slug
-        FROM ids i
-        LEFT JOIN geoid_registry r ON r.geom_hash = i.h
-        LEFT JOIN collection c ON c.id = r.collection_id
-        """
-    )
     params = {
         "collection_id": collection_id,
         "geojson": geojson,
@@ -190,7 +194,7 @@ async def insert_place(
         "provenance": json.dumps(provenance),
         "originating_instance": originating_instance,
     }
-    row = (await session.execute(insert_stmt, params)).first()
+    row = (await session.execute(_INSERT_STMT, params)).first()
     geoid, created = row[0], row[1]
     if created:
         return InsertResult(geoid=geoid, created=True)
