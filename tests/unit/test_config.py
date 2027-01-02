@@ -86,6 +86,10 @@ def test_bulk_max_features_default_is_1000():
     assert _settings().bulk_max_features == 1_000
 
 
+def test_bulk_time_limit_default_is_120_seconds():
+    assert _settings().bulk_time_limit_ms == 120_000
+
+
 def test_bulk_resolve_max_geoids_default_is_1000():
     assert _settings().bulk_resolve_max_geoids == 1_000
 
@@ -152,6 +156,7 @@ def test_database_settings_excludes_app_level_fields():
         "environment",
         "base_url",
         "bulk_max_features",
+        "bulk_time_limit_ms",
         "bulk_resolve_max_geoids",
         "resolver_cache_max_age",
     ):

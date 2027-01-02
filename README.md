@@ -90,9 +90,12 @@ identical geometries within a batch all receive the same geoid. The exception is
 feature whose `id` is not storable text (a NUL byte or an unpaired surrogate): it refuses the whole
 batch with `422`. The FAO-hosted instance accepts up to 4,000 features per request; a self-hosted
 instance defaults to 1,000 (`GEOID_BULK_MAX_FEATURES`). Larger requests are refused with `413`,
-never truncated. Processing time grows with batch size, so keep the client timeout generous for
-large batches. A received report means the accepted features are stored. After a timeout or
-disconnect the outcome is unknown; submitting the batch again is safe and returns the same geoids.
+never truncated. Once a request has spent 120 seconds storing features (`GEOID_BULK_TIME_LIMIT_MS`),
+the remaining ones are not checked or stored; they are listed in `rejected` with the reason
+`time_limit`, so send those again. Processing time grows with batch size, so keep the client timeout
+generous for large batches. A received report means the accepted features are stored. After a
+timeout or disconnect the outcome is unknown; submitting the batch again is safe and returns the
+same geoids.
 An asynchronous, storage-based ingestion path for very large datasets (upload a file, then poll a
 job) is planned but not available yet.
 
@@ -236,6 +239,7 @@ every one. The ones that matter for a deployment:
 | `GEOID_PUBLIC_COLLECTION` | Slug of the collection that receives public mints |
 | `GEOID_INSTANCE_ID` | This instance's id, recorded in provenance |
 | `GEOID_BULK_MAX_FEATURES` | Cap per bulk request (default 1000); over it → `413` |
+| `GEOID_BULK_TIME_LIMIT_MS` | Time one bulk request may spend storing features (default 120000, `0` disables); the remaining ones are rejected with `time_limit` |
 | `GEOID_BULK_RESOLVE_MAX_GEOIDS` | Cap on geoids per `POST /bulk_resolve` (default 1000); over it → `413` |
 | `GEOID_OIDC_ISSUER`, `GEOID_OIDC_JWKS_URL` | OIDC provider; required outside `development`. Per-collection grants match the token's `email` only when its `email_verified` claim is the JSON boolean `true` |
 

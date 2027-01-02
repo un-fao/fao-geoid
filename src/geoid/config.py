@@ -100,6 +100,15 @@ class Settings(DatabaseSettings):
         ),
     )
 
+    bulk_time_limit_ms: int = Field(
+        default=120_000,
+        ge=0,
+        description=(
+            "Time one bulk POST may spend storing features, checked before each one. "
+            "The remaining ones are rejected with time_limit. 0 disables."
+        ),
+    )
+
     # --- Bulk read (POST /bulk_resolve) -------------------------------------------
     bulk_resolve_max_geoids: int = Field(
         default=1_000,
