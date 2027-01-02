@@ -337,8 +337,24 @@ def test_empty_claims_never_raise(settings):
         42,  # number
         {"geoid-roles": {"roles": "geoid.sysadmin"}},  # roles as a bare string
         {"geoid-roles": ["roles"]},  # client block as a list
+        {"geoid-roles": {"roles": 42}},
+        {"geoid-roles": {"roles": None}},
+        {"geoid-roles": {"roles": {"geoid.sysadmin": True}}},
+        {"geoid-roles": {"roles": [["geoid.sysadmin"]]}},
+        {"geoid-roles": {"roles": [42, None, True, {"name": "geoid.sysadmin"}]}},
     ],
-    ids=["list", "string", "number", "string-roles", "list-client-block"],
+    ids=[
+        "list",
+        "string",
+        "number",
+        "string-roles",
+        "list-client-block",
+        "number-roles",
+        "null-roles",
+        "object-roles",
+        "nested-list-roles",
+        "non-string-roles",
+    ],
 )
 def test_malformed_resource_access_shapes_never_raise(settings, resource_access):
     # A validly-signed token with a realm-misconfigured claim shape must degrade to

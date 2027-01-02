@@ -39,6 +39,15 @@ async def test_no_token_is_401(oidc_client):
     assert resp.headers.get("WWW-Authenticate") == "Bearer"
 
 
+async def test_other_authorization_scheme_is_anonymous(oidc_client, make_token):
+    token = make_token(sub="kc-admin", roles=["geoid.sysadmin"])
+    anonymous = await oidc_client.get("/manage/collections")
+    resp = await oidc_client.get("/manage/collections", headers={"Authorization": f"Basic {token}"})
+    assert resp.status_code == anonymous.status_code == 401
+    assert resp.content == anonymous.content
+    assert resp.headers == anonymous.headers
+
+
 async def test_malformed_jwt_gets_identical_401_shape(oidc_client, bearer):
     resp = await oidc_client.get("/manage/collections", headers=bearer("not.a.jwt"))
     assert resp.status_code == 401
