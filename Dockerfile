@@ -26,17 +26,12 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 
 # ---- runtime stage: slim, non-root -----------------------------------------
 FROM python:3.12-slim-bookworm AS runtime
-# shapely wheels bundle GEOS and asyncpg needs no libpq, so no apt installs are
-# required. ca-certificates for outbound TLS (Secret Manager, etc).
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates \
-    && rm -rf /var/lib/apt/lists/* \
-    && useradd --create-home --uid 10001 app
+# No apt installs: shapely wheels bundle GEOS, asyncpg needs no libpq, and the base
+# image ships ca-certificates for outbound TLS.
+RUN useradd --create-home --uid 10001 app
 WORKDIR /app
 COPY --from=build /app /app
-ENV PATH="/app/.venv/bin:$PATH" \
-    PORT=8000 \
-    HOST=0.0.0.0
+ENV PATH="/app/.venv/bin:$PATH"
 USER app
 EXPOSE 8000
 
