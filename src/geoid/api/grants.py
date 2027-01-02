@@ -18,12 +18,11 @@ from geoid.db import get_session
 from geoid.deps import Principal, require_principal
 from geoid.domain.roles import Role
 from geoid.models import Collection
-from geoid.repositories import collection_repo, grant_repo
+from geoid.repositories import grant_repo
 from geoid.schemas.collection import GrantCreate, GrantOut
 from geoid.services import authz_service, listing_service
 from geoid.services.exceptions import (
     CollectionForbiddenError,
-    CollectionNotFoundError,
     GrantNotFoundError,
     LastOwnerGuardError,
     OwnerGrantForbiddenError,
@@ -51,9 +50,7 @@ async def _require_manageable(
             detail="Authentication required",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    collection = await collection_repo.get_by_slug(session, collection_id, lock=lock)
-    if collection is None:
-        raise CollectionNotFoundError(collection_id)
+    collection = await listing_service.require_collection(session, collection_id, lock=lock)
     grant, _ = await authz_service.load_caller_grant(
         session, principal, collection.id, collection.slug
     )
@@ -64,7 +61,6 @@ async def _require_manageable(
 
 @router.post(
     "/collections/{collection_id}/grants",
-    response_model=GrantOut,
     status_code=status.HTTP_201_CREATED,
     summary="Grant or update a per-collection role by email (owner or sysadmin; "
     "the owner role itself is sysadmin-only)",
@@ -109,7 +105,6 @@ async def create_grant(
 
 @router.get(
     "/collections/{collection_id}/grants",
-    response_model=list[GrantOut],
     summary="List a collection's grants (owner or sysadmin)",
 )
 async def list_grants(

@@ -25,14 +25,9 @@ import uuid
 # Moved to the frozen recipe module the fao-geoid package ships (ADR-011).
 from fao_geoid._identity import geoid_from_geom_hash
 
-__all__ = ["derive_identifiers", "geoid_from_geom_hash", "uri_for"]
+__all__ = ["geoid_from_geom_hash", "uri_for"]
 
 
 def uri_for(value: uuid.UUID, base_url: str) -> str:
     """Derive the durable resolver URI ``<base_url>/<uuid>``."""
     return f"{base_url.rstrip('/')}/{value}"
-
-
-def derive_identifiers(value: uuid.UUID, *, base_url: str) -> dict[str, str]:
-    """Bundle the resolvable forms returned by POST / GET: ``geoid`` and ``uri``."""
-    return {"geoid": str(value), "uri": uri_for(value, base_url)}

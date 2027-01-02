@@ -7,7 +7,7 @@
 - **Implemented by:** migration `0016_support_line_geometries` (`geoid_canon_line_v2`, two branches in
   `geoid_canonical_bytes_v2`, the `ck_place_geom_is_supported` CHECK),
   `packages/fao-geoid/src/fao_geoid/_identity.py` (`_canon_line`), `fao_geoid/_inputs._line`,
-  `schemas/place.SupportedGeometry`, `repositories/place_repo._SUPPORTED_GEOM_TYPES`,
+  `schemas/place.SupportedGeometry`,
   and the line entries in `scripts/data/dedup_golden_vectors_v2.json`
 
 ## Context

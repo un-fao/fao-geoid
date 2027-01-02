@@ -39,16 +39,6 @@ class InsertResult:
     collection_slug: str | None = None
 
 
-_SUPPORTED_GEOM_TYPES = (
-    "POINT",
-    "MULTIPOINT",
-    "LINESTRING",
-    "MULTILINESTRING",
-    "POLYGON",
-    "MULTIPOLYGON",
-)
-
-
 # Built once: text() parses the bind parameters on every call, which a 4,000-feature
 # bulk upload would repeat per row.
 _INSERT_STMT = text(
@@ -96,21 +86,18 @@ async def geometry_invalid_reason(session: AsyncSession, geojson: str) -> str:
     Called only after an insert raised a 23514 check violation, so the geometry
     already parsed; this recovers which rule it broke for the 422 body. Keeping it
     off the happy path is the write-path optimization. Order matters: the identity
-    recipe raises 23514 for empty and unsupported geometries before any place CHECK
-    runs, so those are named first; then the latitude CHECK, whose geometry
-    ST_IsValidReason would call "Valid Geometry" (ADR-012); then validity.
+    recipe raises 23514 for an empty geometry before any place CHECK runs, so that is
+    named first; then the latitude CHECK, whose geometry ST_IsValidReason would call
+    "Valid Geometry" (ADR-012); then validity. An unsupported type never gets here:
+    ``PlaceCreate`` builds the GeoJSON and accepts only the supported ones.
     """
     stmt = text(
-        "SELECT GeometryType(g) AS t, ST_IsEmpty(g) AS empty, ST_SRID(g) AS srid, "
+        "SELECT ST_IsEmpty(g) AS empty, ST_SRID(g) AS srid, "
         "ST_YMin(g) AS ymin, ST_YMax(g) AS ymax, "
         "geoid_lat_within_area_of_use(g) AS lat_ok, ST_IsValidReason(g) AS reason "
         f"FROM (SELECT {_GEOM_EXPR} AS g) s"
     )
-    row = (await session.execute(stmt, {"geojson": geojson})).mappings().first()
-    if row is None:
-        return "invalid geometry"
-    if row["t"] not in _SUPPORTED_GEOM_TYPES:
-        return f"unsupported geometry type: {row['t']}"
+    row = (await session.execute(stmt, {"geojson": geojson})).mappings().one()
     if row["empty"]:
         return "geometry is empty: it carries no coordinates"
     if not row["lat_ok"]:
@@ -119,7 +106,7 @@ async def geometry_invalid_reason(session: AsyncSession, geojson: str) -> str:
             f"lat spans [{row['ymin']}, {row['ymax']}]; GeoJSON is lon,lat — "
             "check for a swapped pair"
         )
-    return row["reason"] or "invalid geometry"
+    return row["reason"]
 
 
 async def _resolve_incumbent(session: AsyncSession, geojson: str) -> str | None:
@@ -321,26 +308,10 @@ async def list_by_collection(
     return [dict(r) for r in rows]
 
 
-async def collection_extent(
-    session: AsyncSession, collection_id: uuid.UUID
-) -> tuple[float, float, float, float] | None:
-    """The real CRS84 bbox over a collection's geometries, or None when empty."""
-    stmt = text(
-        """
-        SELECT ST_XMin(e), ST_YMin(e), ST_XMax(e), ST_YMax(e)
-        FROM (SELECT ST_Extent(geom) AS e FROM place WHERE collection_id = :c) s
-        """
-    )
-    row = (await session.execute(stmt, {"c": collection_id})).first()
-    if row is None or row[0] is None:
-        return None
-    return (float(row[0]), float(row[1]), float(row[2]), float(row[3]))
-
-
 async def collection_extents(
     session: AsyncSession, collection_ids: list[uuid.UUID]
 ) -> dict[uuid.UUID, tuple[float, float, float, float]]:
-    """Batch real extents for many collections in ONE query (avoids the N+1 on /collections)."""
+    """The real CRS84 bbox of each collection that has places, in ONE query."""
     if not collection_ids:
         return {}
     stmt = text(

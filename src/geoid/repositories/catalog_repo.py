@@ -18,21 +18,12 @@ from geoid.models import Catalog
 DEFAULT_CATALOG_SLUG = "geoid"
 
 
-async def get_by_slug(session: AsyncSession, slug: str) -> Catalog | None:
-    stmt = select(Catalog).where(Catalog.slug == slug)
-    return (await session.execute(stmt)).scalar_one_or_none()
-
-
-async def create(session: AsyncSession, *, slug: str, title: str | None = None) -> Catalog:
-    catalog = Catalog(id=uuid.uuid4(), slug=slug, title=title, meta={})
-    session.add(catalog)
-    await session.flush()
-    return catalog
-
-
 async def get_or_create_default(session: AsyncSession) -> Catalog:
     """Return the single default catalog, creating it on first call (idempotent)."""
-    catalog = await get_by_slug(session, DEFAULT_CATALOG_SLUG)
+    stmt = select(Catalog).where(Catalog.slug == DEFAULT_CATALOG_SLUG)
+    catalog = (await session.execute(stmt)).scalar_one_or_none()
     if catalog is None:
-        catalog = await create(session, slug=DEFAULT_CATALOG_SLUG, title="GeoID")
+        catalog = Catalog(id=uuid.uuid4(), slug=DEFAULT_CATALOG_SLUG, title="GeoID", meta={})
+        session.add(catalog)
+        await session.flush()
     return catalog

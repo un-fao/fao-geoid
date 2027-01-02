@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import uvicorn
 
 from geoid import cli
 
@@ -52,3 +53,15 @@ def test_main_unknown_command_returns_2(monkeypatch, caplog):
     with caplog.at_level("ERROR", logger="geoid.cli"):
         assert cli.main() == 2
     assert "unknown command" in caplog.text
+
+
+@pytest.mark.parametrize(("value", "workers"), [(None, 1), ("1", 1), ("3", 3)])
+def test_web_concurrency_sets_the_number_of_workers(monkeypatch, value, workers):
+    monkeypatch.delenv("WEB_CONCURRENCY", raising=False)
+    if value is not None:
+        monkeypatch.setenv("WEB_CONCURRENCY", value)
+    configs = []
+    monkeypatch.setattr(uvicorn.Config, "configure_logging", lambda self: None)
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kw: configs.append(uvicorn.Config(app, **kw)))
+    cli.run_web()
+    assert [config.workers for config in configs] == [workers]

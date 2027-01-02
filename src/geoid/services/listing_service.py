@@ -1,4 +1,4 @@
-"""Listing service — backs the 1.2 management slice (admin-gated)."""
+"""Collection lookup, plus the admin-gated create and list behind the management routes."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from geoid.models import Collection, CollectionGrant
 from geoid.repositories import catalog_repo, collection_repo
 from geoid.schemas.collection import CollectionCreate, CollectionOut, GrantOut
+from geoid.services.exceptions import CollectionNotFoundError
 
 
 def _collection_out(collection: Collection) -> CollectionOut:
@@ -27,6 +28,14 @@ def grant_out(grant: CollectionGrant) -> GrantOut:
         granted_by=grant.granted_by,
         created_at=grant.created_at,
     )
+
+
+async def require_collection(session: AsyncSession, slug: str, *, lock: bool = False) -> Collection:
+    """Load a collection by slug or raise ``CollectionNotFoundError`` (404)."""
+    collection = await collection_repo.get_by_slug(session, slug, lock=lock)
+    if collection is None:
+        raise CollectionNotFoundError(slug)
+    return collection
 
 
 async def create_collection(session: AsyncSession, body: CollectionCreate) -> CollectionOut:

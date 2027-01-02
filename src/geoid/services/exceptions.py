@@ -30,7 +30,13 @@ class ExternalIdTooLongError(GeoidServiceError):
         super().__init__("external_id is too long for this collection")
 
 
-class AnonymousWriteForbiddenError(GeoidServiceError):
+class CollectionAccessError(GeoidServiceError):
+    """Base of the per-collection 403s, which share one handler."""
+
+    slug: str
+
+
+class AnonymousWriteForbiddenError(CollectionAccessError):
     """Anonymous POST to a collection that is not ``public_write``."""
 
     def __init__(self, slug: str) -> None:
@@ -38,7 +44,7 @@ class AnonymousWriteForbiddenError(GeoidServiceError):
         super().__init__(f"anonymous writes are not permitted to collection {slug!r}")
 
 
-class WriteNotAuthorizedError(GeoidServiceError):
+class WriteNotAuthorizedError(CollectionAccessError):
     """Authenticated caller without an editor/owner grant writing to a non-open
     collection (403). The anonymous case keeps its own
     :class:`AnonymousWriteForbiddenError` so the 401-vs-403/message split is preserved.
@@ -49,7 +55,7 @@ class WriteNotAuthorizedError(GeoidServiceError):
         super().__init__(f"write access to collection {slug!r} requires an editor or owner grant")
 
 
-class CollectionForbiddenError(GeoidServiceError):
+class CollectionForbiddenError(CollectionAccessError):
     """Authenticated caller lacks owner/sysadmin rights to manage a collection (403)."""
 
     def __init__(self, slug: str) -> None:
@@ -57,7 +63,7 @@ class CollectionForbiddenError(GeoidServiceError):
         super().__init__(f"managing collection {slug!r} requires the owner or sysadmin role")
 
 
-class OwnerGrantForbiddenError(GeoidServiceError):
+class OwnerGrantForbiddenError(CollectionAccessError):
     """Granting the ``owner`` role is sysadmin-only (403).
 
     A collection owner may staff editors and viewers but never mint peer owners;
@@ -98,7 +104,6 @@ class GrantNotFoundError(GeoidServiceError):
 
 class PlaceNotFoundError(GeoidServiceError):
     def __init__(self, identifier: str) -> None:
-        self.identifier = identifier
         super().__init__(f"place not found: {identifier}")
 
 
@@ -110,15 +115,15 @@ class PublicExternalIdLookupError(GeoidServiceError):
     """
 
     def __init__(self, slug: str) -> None:
-        self.slug = slug
         super().__init__(f"external_id lookup is not available in the public collection {slug!r}")
 
 
 class BulkLimitExceededError(GeoidServiceError):
-    """A bulk POST FeatureCollection exceeds ``GEOID_BULK_MAX_FEATURES`` (413).
+    """A bulk body exceeds its configured cap (413).
 
-    A *write* bound must error, never silently truncate, so the whole request is
-    rejected with the count and the configured cap.
+    The bound must error, never silently truncate, so the whole request is rejected
+    with the count and the cap. Without ``message``, the cap is the one on uploads,
+    ``GEOID_BULK_MAX_FEATURES``.
     """
 
     def __init__(self, count: int, limit: int, message: str | None = None) -> None:
@@ -128,21 +133,6 @@ class BulkLimitExceededError(GeoidServiceError):
             message
             or f"bulk ingest rejected: {count} features exceeds the limit of {limit} "
             "(GEOID_BULK_MAX_FEATURES)"
-        )
-
-
-class ResolveLimitExceededError(BulkLimitExceededError):
-    """A POST /bulk_resolve body exceeds ``GEOID_BULK_RESOLVE_MAX_GEOIDS`` (413).
-
-    Subclassed so the one 413 handler serves both bulk routes with the same body.
-    """
-
-    def __init__(self, count: int, limit: int) -> None:
-        super().__init__(
-            count,
-            limit,
-            f"bulk resolve rejected: {count} geoids exceeds the limit of {limit} "
-            "(GEOID_BULK_RESOLVE_MAX_GEOIDS)",
         )
 
 
