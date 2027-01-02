@@ -342,13 +342,14 @@ async def resolve_geoid(
     "/collections/{collection_id}/external/{external_id}",
     response_model=FeatureModel,
     response_class=GeoJSONResponse,
-    summary="Resolve a place by (external_id, collection) — answers like the geoid resolver",
+    summary="Resolve a place by (external_id, collection)",
     include_in_schema=False,
     description=(
-        "Behaves exactly like `GET /{geoid}`: an existing (collection, "
-        "external_id) answers 200 to every caller — the full feature for "
-        "sysadmin / the creator / grant holders, the geometry-only masked body "
-        "for everyone else. 404 only for an unknown collection or external_id. "
+        "Every caller can resolve an existing (collection, external_id). Unlike "
+        "`GET /{geoid}`, the GeoJSON body depends on the caller: the full feature "
+        "for sysadmin / the creator / grant holders, the geometry-only masked body "
+        "for everyone else. WKT is the geometry alone for every caller. An invalid "
+        "bearer token answers 401. 404 only for an unknown collection or external_id. "
         "Not available in the reserved public collection (its external_id "
         "values are stored but neither unique nor resolvable) — answers 400 "
         "with an explicit message there."
