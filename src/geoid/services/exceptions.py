@@ -46,8 +46,8 @@ class AnonymousWriteForbiddenError(CollectionAccessError):
 
 class WriteNotAuthorizedError(CollectionAccessError):
     """Authenticated caller without an editor/owner grant writing to a non-open
-    collection (403). The anonymous case keeps its own
-    :class:`AnonymousWriteForbiddenError` so the 401-vs-403/message split is preserved.
+    collection (403). The anonymous case, :class:`AnonymousWriteForbiddenError`, is also
+    a 403, with its own message.
     """
 
     def __init__(self, slug: str) -> None:
@@ -137,14 +137,7 @@ class BulkLimitExceededError(GeoidServiceError):
 
 
 class RegistryConsistencyError(GeoidServiceError):
-    """A dedup loser whose incumbent collection never materialised (500).
-
-    Should not happen: the geoid is derived in-statement so a loser always carries
-    it, and ``_resolve_incumbent`` recovers the collection slug across the rare
-    concurrent pre-commit window. A persistent miss means genuine registry/recipe
-    drift — the guard against returning a 201 whose geoid does not resolve, so it
-    is surfaced as a structured 500 (carrying the geoid) instead.
-    """
+    """A dedup loser whose incumbent collection is missing: registry/recipe drift (500)."""
 
     def __init__(self, geoid: uuid.UUID) -> None:
         self.geoid = geoid

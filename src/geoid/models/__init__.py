@@ -1,13 +1,10 @@
 """SQLAlchemy ORM models.
 
-The schema is owned by Alembic migrations (they carry triggers and functions that
-autogenerate cannot express), and these models cover only part of it:
-``Catalog``/``Collection``/``CollectionGrant`` are the live runtime ORM surface
-(collection + grant reads, authz, bootstrap). ``place``, ``geoid_registry`` and
-``change_log`` have no model — production reads go through raw SQL in
-``place_repo``, and the write hot path (place insert + dedup) is the hand-written
-arbiter CTE, which computes ``geom_hash`` in-statement (no trigger computes it)
-and exercises ``ON CONFLICT`` directly.
+The schema is owned by the Alembic migrations, which carry triggers and functions that
+autogenerate cannot express. Only the tables queried through the ORM and the unused
+``authority_assertion`` stub are mapped. ``place`` and ``geoid_registry`` go through raw
+SQL in ``place_repo``, and a trigger fills ``change_log``. Autogenerate is not supported:
+it would propose to drop the unmapped tables (see ``migrations/env.py``).
 
 Constraint names here MUST match the migration — ``api/errors.py`` switches on
 them to map SQLSTATE 23505 to the right HTTP status.

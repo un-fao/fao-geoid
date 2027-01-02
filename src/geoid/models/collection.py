@@ -26,12 +26,7 @@ class Collection(Base):
     public_write: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default=text("false")
     )
-    # INERT since the idempotent-mint change retired its last consumer. Feature
-    # reads are never existence-masked; the public geoid resolver is always masked,
-    # while caller-aware managed reads are member-only regardless of this flag. The
-    # column drop is queued for the hardening bundle; the mapping stays for schema
-    # alignment.
-    # default=True alongside server_default avoids an async refetch after flush.
+    # Inert: authorizes no reads or writes (ADR-009). Kept for schema alignment.
     public_read: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True, server_default=text("true")
     )

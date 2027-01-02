@@ -4,9 +4,9 @@ MUTABLE (unlike ``place`` / ``geoid_registry`` / ``change_log``): grants are
 upserted and revoked, so there are no append-only triggers. Keyed by a normalised
 (lower-cased) ``principal_email``; ``principal_subject`` (the Keycloak ``sub``) is
 backfilled on first authorized access. Constraint names mirror migrations 0006 +
-0007 and are exported from ``models/__init__.py``. The grants API flattens the
-wire names: ``principal_email``/``principal_subject`` surface as ``email``/
-``subject`` (deliberate, stable — don't rename either side).
+0007. The grants API flattens the wire names: ``principal_email``/
+``principal_subject`` surface as ``email``/``subject`` (deliberate, stable — don't
+rename either side).
 """
 
 from __future__ import annotations

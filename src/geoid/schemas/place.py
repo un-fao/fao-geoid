@@ -59,8 +59,6 @@ def _validate_named_type_first(geometry: Any, validate_union: ValidatorFunctionW
     return validate_union(geometry)
 
 
-# Accepted geometry types. GeometryCollection is NOT accepted and is rejected at the
-# schema boundary (422).
 SupportedGeometry = Annotated[
     Point | MultiPoint | LineString | MultiLineString | Polygon | MultiPolygon,
     WrapValidator(_validate_named_type_first),
@@ -167,14 +165,7 @@ class PlaceCreate(Feature[SupportedGeometry, dict[str, Any] | None]):
     @model_validator(mode="before")
     @classmethod
     def _decode_string_geometry(cls, data: Any) -> Any:
-        """Accept a WKT-string ``geometry`` member by decoding it to GeoJSON first.
-
-        Runs BEFORE geojson-pydantic parses, so a WKT polygon converges on the exact
-        same geometry dict a GeoJSON polygon would — identical geometry text →
-        identical ``geoid_geom_hash_default`` → same geoid / 201. A GeoJSON object
-        ``geometry`` is left untouched (the default path is byte-for-byte unchanged);
-        a malformed WKT string raises ``ValueError`` → ``ValidationError`` → 422.
-        """
+        """Accept a WKT-string ``geometry`` member by decoding it to GeoJSON first."""
         if isinstance(data, dict) and isinstance(data.get("geometry"), str):
             return {**data, "geometry": decode_geometry(data["geometry"])}
         return data
@@ -187,13 +178,8 @@ class PlaceCreate(Feature[SupportedGeometry, dict[str, Any] | None]):
             raise ValueError(TWO_D_ONLY_MESSAGE)
         for lon, lat in iter_positions(self.geometry.coordinates):
             _check_position(lon, lat)
-        # The geometry must have a v2 identity (recipe v2, ADR-007): an empty geometry
-        # (e.g. MultiPoint [], which geojson-pydantic accepts), a ring that collapses
-        # below 3 distinct 1e-7-lattice vertices (or to zero lattice area), a line that
-        # collapses below 2, or a MultiPolygon member without rings, raises ValueError
-        # here → a clear 422 (uniform for GeoJSON + WKT, single + bulk) rather than the
-        # DB backstop (GD001). Same rationale as the Z rejection above (ADR-006): an
-        # identity service must not silently merge or vanish distinct submissions.
+        # The geometry must have a v2 identity (ADR-007): canonical_bytes raises ValueError if
+        # it is empty or collapses on the lattice. The DB backstops are 23514 and GD001.
         canonical_bytes({"type": self.geometry.type, "coordinates": self.geometry.coordinates})
         return self
 
@@ -203,13 +189,7 @@ class PlaceCreate(Feature[SupportedGeometry, dict[str, Any] | None]):
 
 
 def geometry_to_geojson(feature: PlaceCreate) -> str:
-    """Serialise a feature's geometry to a GeoJSON geometry string for PostGIS.
-
-    The SINGLE source for both the single-row and the bulk write paths (both reach
-    ``place_repo.insert_place`` through ``registry_service``), so they stage
-    byte-identical geometry text into ``ST_GeomFromGeoJSON`` — a divergence here
-    would break the golden-vector hash parity the two paths share.
-    """
+    """Serialise a feature's geometry to a GeoJSON geometry string for PostGIS."""
     geom = feature.geometry
     return json.dumps({"type": geom.type, "coordinates": geom.coordinates})
 
@@ -258,17 +238,16 @@ class PlaceRecord(BaseModel):
 
 # --- Bulk write (synchronous multi-geometry POST) ---------------------------
 
-# Per-feature reject discriminator. Maps 1:1 to the single-row write path's status
-# for the same failure: the 4xx classes below read exactly like the response a
-# single POST would return, and internal_error mirrors the single-row 500 (an
-# unrecognised integrity violation answers 500 there, one rejected row here).
-# time_limit has no single-row counterpart.
+# Per-feature reject class, with the status a single POST answers for the same failure.
+# The single POST's body is different: it does not carry these names, and has
+# no counterpart for time_limit.
 BulkRejectReason = Literal[
-    "schema_invalid",  # failed the PlaceCreate schema, or external_id too long (single-row 422)
-    "invalid_geometry",  # unsupported type / not ST_IsValid / unparseable GeoJSON (422)
+    "schema_invalid",  # failed the PlaceCreate schema, or external_id too long (422)
+    "invalid_geometry",  # passed the schema but refused by the database, e.g. not ST_IsValid (422)
     "external_id_conflict",  # duplicate (collection, external_id) — 409
     "geoid_conflict",  # geoid PK collision — 409 (backstop)
-    "internal_error",  # unrecognised integrity constraint — logged, surfaced honestly
+    # unrecognised integrity constraint (500), or a geometry hash conflict on the retry (409)
+    "internal_error",
     "time_limit",  # not processed: the request had used up GEOID_BULK_TIME_LIMIT_MS
 ]
 

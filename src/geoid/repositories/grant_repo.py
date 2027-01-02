@@ -1,10 +1,7 @@
 """Collection-grant data access (per-collection RBAC).
 
 Grants are keyed by a NORMALISED email (``strip().lower()``) so case/whitespace
-variants of the same address collapse onto one row. ``collection_grant`` is mutable:
-``upsert_grant`` updates the role on conflict, ``delete_grant`` revokes, and
-``claim_grant`` records the Keycloak ``sub`` the first time a grantee with a null
-subject is authorized.
+variants of the same address collapse onto one row.
 """
 
 from __future__ import annotations
