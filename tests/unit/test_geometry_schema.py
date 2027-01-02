@@ -6,10 +6,20 @@ GeometryCollection is rejected at the schema boundary (422).
 
 from __future__ import annotations
 
-import pytest
-from pydantic import ValidationError
+from typing import get_args
 
-from geoid.schemas.place import PlaceCreate, geometry_to_geojson, iter_positions
+import pytest
+from geojson_pydantic.geometries import Polygon
+from pydantic import TypeAdapter, ValidationError
+
+from geoid.schemas.place import (
+    _GEOMETRY_MODELS,
+    PlaceCreate,
+    SupportedGeometry,
+    _validate_named_type_first,
+    geometry_to_geojson,
+    iter_positions,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -162,6 +172,45 @@ def test_rejects_multipolygon_whose_polygon_has_no_rings():
         PlaceCreate.model_validate(
             {"type": "Feature", "geometry": {"type": "MultiPolygon", "coordinates": [[]]}}
         )
+
+
+def test_valid_geometry_is_validated_only_as_the_type_it_names():
+    def validate_union(geometry):
+        pytest.fail("the whole union was validated")
+
+    geometry = _validate_named_type_first(_VALID_POLYGON["geometry"], validate_union)
+    assert geometry.type == "Polygon"
+
+
+def test_a_feature_uses_the_validation_by_named_type(monkeypatch):
+    validated = []
+
+    class _Recorder:
+        @staticmethod
+        def model_validate(geometry):
+            validated.append(geometry)
+            return Polygon.model_validate(geometry)
+
+    monkeypatch.setitem(_GEOMETRY_MODELS, "Polygon", _Recorder)
+    PlaceCreate.model_validate(_VALID_POLYGON)
+    assert validated == [_VALID_POLYGON["geometry"]]
+
+
+@pytest.mark.parametrize("name", ["Polygon", "Circle", ["Polygon"], None])
+def test_rejected_geometry_reports_the_errors_of_the_whole_union(name):
+    def errors(validate, value):
+        with pytest.raises(ValidationError) as caught:
+            validate(value)
+        return caught.value.errors(include_url=False, include_context=False)
+
+    unclosed = {"type": name, "coordinates": [[[0, 0], [1, 0], [1, 1], [0, 1]]]}
+    union = TypeAdapter(get_args(SupportedGeometry)[0])
+    expected = [
+        {**error, "loc": ("geometry", *error["loc"])}
+        for error in errors(union.validate_python, unclosed)
+    ]
+    assert len(expected) > 5
+    assert errors(PlaceCreate.model_validate, {"type": "Feature", "geometry": unclosed}) == expected
 
 
 def _point(lon: float, lat: float) -> dict:

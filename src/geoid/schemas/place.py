@@ -7,7 +7,7 @@ import math
 import uuid
 from collections.abc import Iterator
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from geojson_pydantic import Feature
 from geojson_pydantic.geometries import (
@@ -18,16 +18,53 @@ from geojson_pydantic.geometries import (
     Point,
     Polygon,
 )
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    ValidatorFunctionWrapHandler,
+    WrapValidator,
+    model_validator,
+)
 
 from geoid.domain.geometry_format import TWO_D_ONLY_MESSAGE, decode_geometry
 from geoid.domain.geometry_identity import canonical_bytes
 from geoid.domain.identifiers import derive_identifiers
 from geoid.schemas.ogc import FeatureModel
 
+_GEOMETRY_MODELS = {
+    "Point": Point,
+    "MultiPoint": MultiPoint,
+    "LineString": LineString,
+    "MultiLineString": MultiLineString,
+    "Polygon": Polygon,
+    "MultiPolygon": MultiPolygon,
+}
+
+
+def _validate_named_type_first(geometry: Any, validate_union: ValidatorFunctionWrapHandler) -> Any:
+    """Validate a geometry as the type it names, and as the whole union only if that fails.
+
+    The union checks the coordinates against all six types, although only the named one
+    can match. A rejected geometry still goes through it, so the error body is the union's.
+    """
+    name = geometry.get("type") if isinstance(geometry, dict) else None
+    model = _GEOMETRY_MODELS.get(name) if isinstance(name, str) else None
+    if model is not None:
+        try:
+            return model.model_validate(geometry)
+        except ValidationError:
+            pass
+    return validate_union(geometry)
+
+
 # Accepted geometry types. GeometryCollection is NOT accepted and is rejected at the
 # schema boundary (422).
-SupportedGeometry = Point | MultiPoint | LineString | MultiLineString | Polygon | MultiPolygon
+SupportedGeometry = Annotated[
+    Point | MultiPoint | LineString | MultiLineString | Polygon | MultiPolygon,
+    WrapValidator(_validate_named_type_first),
+]
 
 # Coordinate rule (ADR-012). The authority is the database CHECK
 # ck_place_geom_lat_in_crs_area, which bounds latitude by the CRS area of use read
