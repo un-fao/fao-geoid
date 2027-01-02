@@ -71,11 +71,6 @@ from geoid.services.exceptions import (
 router = APIRouter(tags=["registry"])
 
 
-def _created_by(row: dict) -> str | None:
-    """The mint-time creator ``sub`` recorded in provenance (None for anonymous mints)."""
-    return (row.get("provenance") or {}).get("created_by")
-
-
 # --- the write operations: one handler each, two paths -----------------------
 
 _writes = APIRouter()
@@ -395,7 +390,7 @@ async def resolve_by_external_id(
     # Existence is never masked (client ruling 2026-07-09 round 2 — consistent
     # with the geoid resolver); only the BODY is caller-aware, on the same
     # query-avoiding order as resolve_geoid.
-    created_by = _created_by(row)
+    created_by = (row["provenance"] or {}).get("created_by")
     full = authz_service.can_see_metadata(principal, created_by, None)
     if not full and not principal.is_anonymous:
         grant, _ = await authz_service.load_caller_grant(

@@ -9,7 +9,7 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
-from geoid.schemas.place import PlaceCreate, _has_z, geometry_to_geojson, iter_positions
+from geoid.schemas.place import PlaceCreate, geometry_to_geojson, iter_positions
 
 pytestmark = pytest.mark.unit
 
@@ -154,6 +154,13 @@ def test_rejects_empty_multipoint():
                 "geometry": {"type": "MultiPoint", "coordinates": []},
                 "properties": {},
             }
+        )
+
+
+def test_rejects_multipolygon_whose_polygon_has_no_rings():
+    with pytest.raises(ValidationError, match="polygon has no rings"):
+        PlaceCreate.model_validate(
+            {"type": "Feature", "geometry": {"type": "MultiPolygon", "coordinates": [[]]}}
         )
 
 
@@ -409,22 +416,6 @@ def test_rejects_wkt_point_zm():
 def test_rejects_undecodable_wkt_as_a_validation_error(wkt):
     with pytest.raises(ValidationError):
         PlaceCreate.model_validate(_wkt_feature(wkt))
-
-
-@pytest.mark.parametrize(
-    ("coordinates", "expected"),
-    [
-        ([0, 0, 5], True),  # point
-        ([[[0, 0, 5], [1, 0, 5], [0, 0, 5]]], True),  # polygon ring
-        ([[[[0, 0, 5]]]], True),  # multipolygon
-        ([[0, 0], [1, 1, 5]], True),  # mixed 2D/3D leaves
-        ([0, 0], False),  # 2D point
-        ([[[0, 0], [1, 0], [0, 0]]], False),  # 2D polygon ring
-        ([], False),  # empty
-    ],
-)
-def test_has_z_detects_any_3d_leaf(coordinates, expected):
-    assert _has_z(coordinates) is expected
 
 
 # --- Identity-lattice degeneracy: rejected at the schema boundary (ADR-007) ---

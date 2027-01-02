@@ -1,15 +1,8 @@
 """Geometry serialization formats — the single home for all format knowledge.
 
-GeoID moves geometry around as one canonical representation: the **GeoJSON
-geometry dict** (``{"type": ..., "coordinates": ...}``). The database is the only
-GeoJSON gateway (``ST_GeomFromGeoJSON`` in, ``ST_AsGeoJSON`` out) and the dedup
-hash recipe is computed entirely from that — so every supported wire format is
-defined purely as a *codec* that converts to/from that one dict, and nothing
-outside this module needs to know a second format exists.
-
-Adding a third format = add one ``GeometryCodec`` + one registry entry. Changing a
-format's internals = edit one codec. The outer layers only ever call
-``decode_geometry`` / ``encode_geometry`` / ``negotiate_format``.
+The canonical form is the **GeoJSON geometry dict** (``{"type": ..., "coordinates": ...}``):
+the database reads and writes GeoJSON only, and the identity recipe is computed from it.
+WKT is converted to and from that dict here.
 
 WKT is a documented *vendor extension* on the OGC read surface (GeoJSON stays the
 default and the only encoding in ``/conformance``). Plain WKT only — assumed
@@ -21,7 +14,6 @@ from __future__ import annotations
 import math
 import re
 from enum import StrEnum
-from typing import Protocol
 
 from shapely import from_wkt
 from shapely.errors import GEOSException
@@ -119,83 +111,27 @@ def _check_wkt_text(raw: str) -> None:
             raise ValueError("invalid WKT geometry: coordinates must be finite numbers")
 
 
-class GeometryCodec(Protocol):
-    """A bidirectional converter between a wire format and the canonical dict."""
+def decode_geometry(wkt: str) -> dict:
+    """Decode WKT to the canonical GeoJSON geometry dict.
 
-    def decode(self, raw: dict | str) -> dict:
-        """Parse the wire form into a canonical GeoJSON geometry dict."""
-        ...
-
-    def encode(self, geojson_geometry: dict) -> str | dict:
-        """Render a canonical GeoJSON geometry dict into the wire form."""
-        ...
-
-
-class GeoJsonCodec:
-    """Identity codec — GeoJSON *is* the canonical representation."""
-
-    def decode(self, raw: dict | str) -> dict:
-        if not isinstance(raw, dict):
-            raise ValueError("GeoJSON geometry must be an object")
-        return raw
-
-    def encode(self, geojson_geometry: dict) -> dict:
-        return geojson_geometry
-
-
-class WktCodec:
-    """Well-Known Text codec, pivoting on shapely.
-
-    ``decode`` checks the text first (``_check_wkt_text``): unknown or curved type
-    names, a GeometryCollection, any Z or M dimension, EMPTY members (``mapping()``
-    cannot convert them), non-finite coordinates and NUL characters are rejected
-    before GEOS parses, so its lenient reader cannot change what was submitted.
-    Every rejection is a ``ValueError``, so it answers 422 on a single POST and
-    ``schema_invalid`` on a bulk row.
-    Every type that decodes (points, lines, polygons and their multi forms) is one
-    the schema accepts.
+    ``_check_wkt_text`` runs before GEOS parses, so GEOS's lenient reader cannot change
+    what was submitted. Every rejection is a ``ValueError``, so it answers 422 on a
+    single POST and ``schema_invalid`` on a bulk row.
     """
-
-    def decode(self, raw: dict | str) -> dict:
-        if not isinstance(raw, str):
-            raise ValueError("WKT geometry must be a string")
-        _check_wkt_text(raw)
-        try:
-            geometry = from_wkt(raw)
-        except (GEOSException, NotImplementedError) as exc:
-            raise ValueError(f"invalid WKT geometry: {exc}") from exc
-        return mapping(geometry)
-
-    def encode(self, geojson_geometry: dict) -> str:
-        try:
-            return shape(geojson_geometry).wkt
-        except (GEOSException, KeyError, TypeError, AttributeError) as exc:
-            raise ValueError(f"cannot encode geometry as WKT: {exc}") from exc
+    _check_wkt_text(wkt)
+    try:
+        geometry = from_wkt(wkt)
+    except (GEOSException, NotImplementedError) as exc:
+        raise ValueError(f"invalid WKT geometry: {exc}") from exc
+    return mapping(geometry)
 
 
-_REGISTRY: dict[GeometryFormat, GeometryCodec] = {
-    GeometryFormat.GEOJSON: GeoJsonCodec(),
-    GeometryFormat.WKT: WktCodec(),
-}
-
-
-def decode_geometry(raw: dict | str) -> dict:
-    """Decode an incoming geometry to the canonical GeoJSON geometry dict.
-
-    A GeoJSON object routes to the (identity) GeoJSON codec; a string routes to the
-    WKT codec; anything else is a contract error. A malformed value raises
-    ``ValueError`` which the schema layer surfaces as 422.
-    """
-    if isinstance(raw, dict):
-        return _REGISTRY[GeometryFormat.GEOJSON].decode(raw)
-    if isinstance(raw, str):
-        return _REGISTRY[GeometryFormat.WKT].decode(raw)
-    raise ValueError(f"geometry must be a GeoJSON object or a WKT string, got {type(raw).__name__}")
-
-
-def encode_geometry(geojson_geometry: dict, fmt: GeometryFormat) -> str | dict:
-    """Encode a canonical GeoJSON geometry dict into the requested format."""
-    return _REGISTRY[fmt].encode(geojson_geometry)
+def encode_geometry(geojson_geometry: dict) -> str:
+    """Encode a canonical GeoJSON geometry dict as WKT."""
+    try:
+        return shape(geojson_geometry).wkt
+    except (GEOSException, KeyError, TypeError, AttributeError) as exc:
+        raise ValueError(f"cannot encode geometry as WKT: {exc}") from exc
 
 
 def negotiate_format(f_param: str | None, accept_header: str | None) -> GeometryFormat:

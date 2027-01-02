@@ -17,7 +17,6 @@ from geoid.config import Settings
 from geoid.domain.geometry_format import (
     GEOJSON_MEDIA_TYPE,
     WKT_MEDIA_TYPE,
-    GeometryFormat,
     encode_geometry,
 )
 from geoid.domain.identifiers import uri_for
@@ -192,7 +191,7 @@ def feature_to_wkt(feature: FeatureModel) -> str:
     """One feature's geometry as a single WKT line (defensive on null geometry)."""
     if feature.geometry is None:
         return ""
-    return encode_geometry(feature.geometry, GeometryFormat.WKT)
+    return encode_geometry(feature.geometry)
 
 
 def feature_geojson_alternate_header(feature: FeatureModel) -> str:

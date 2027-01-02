@@ -64,16 +64,6 @@ def iter_positions(coordinates: Any) -> Iterator[tuple[float, float]]:
             yield from iter_positions(item)
 
 
-def _has_z(coordinates: Any) -> bool:
-    """True if any leaf position carries a 3rd (Z) ordinate. GeoID is 2D-only."""
-    if isinstance(coordinates, (list, tuple)) and coordinates:
-        head = coordinates[0]
-        if isinstance(head, (int, float)):
-            return len(coordinates) > 2
-        return any(_has_z(item) for item in coordinates)
-    return False
-
-
 def _check_position(lon: float, lat: float) -> None:
     """Reject a position the registry cannot accept (ADR-012); longitude is unbounded."""
     if not (math.isfinite(lon) and math.isfinite(lat)):
@@ -156,23 +146,17 @@ class PlaceCreate(Feature[SupportedGeometry, dict[str, Any] | None]):
     def _validate_geometry(self) -> PlaceCreate:
         if self.geometry is None:
             raise ValueError("geometry is required")
-        positions = list(iter_positions(self.geometry.coordinates))
-        if not positions:
-            # An empty geometry (e.g. MultiPoint []) passes geojson-pydantic but would
-            # hash to a constant per-type WKB and falsely dedup unrelated rows onto one
-            # geoid. Reject here with a clear message; ck_place_geom_not_empty backstops.
-            raise ValueError("geometry is empty: it carries no coordinates")
-        if _has_z(self.geometry.coordinates):
+        if self.geometry.has_z:
             raise ValueError(TWO_D_ONLY_MESSAGE)
-        for lon, lat in positions:
+        for lon, lat in iter_positions(self.geometry.coordinates):
             _check_position(lon, lat)
-        # The geometry must have a v2 identity (recipe v2, ADR-007): a ring that
-        # collapses below 3 distinct 1e-7-lattice vertices (or to zero lattice
-        # area), a line that collapses below 2, or a MultiPolygon member without
-        # rings, raises ValueError here → a clear 422 (uniform for GeoJSON + WKT,
-        # single + bulk) rather than the DB backstop (GD001). Same rationale as the Z
-        # rejection above (ADR-006): an identity service must not silently merge or
-        # vanish distinct submissions.
+        # The geometry must have a v2 identity (recipe v2, ADR-007): an empty geometry
+        # (e.g. MultiPoint [], which geojson-pydantic accepts), a ring that collapses
+        # below 3 distinct 1e-7-lattice vertices (or to zero lattice area), a line that
+        # collapses below 2, or a MultiPolygon member without rings, raises ValueError
+        # here → a clear 422 (uniform for GeoJSON + WKT, single + bulk) rather than the
+        # DB backstop (GD001). Same rationale as the Z rejection above (ADR-006): an
+        # identity service must not silently merge or vanish distinct submissions.
         canonical_bytes({"type": self.geometry.type, "coordinates": self.geometry.coordinates})
         return self
 
