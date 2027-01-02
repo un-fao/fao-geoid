@@ -75,7 +75,7 @@ def test_the_public_schema_is_exactly_the_four_client_facing_operations():
 @pytest.fixture
 def review_app(monkeypatch):
     monkeypatch.setenv("GEOID_ENVIRONMENT", "review")
-    monkeypatch.setenv("GEOID_OIDC_ISSUER", "https://idp.test/realms/geoid")
+    monkeypatch.setenv("GEOID_OIDC_ISSUER", "https://idp.test/realms/geoid/")
     monkeypatch.setenv("GEOID_OIDC_JWKS_URL", "https://idp.test/jwks")
     monkeypatch.setenv("GEOID_SWAGGER_OAUTH2_ENABLED", "true")
     get_settings.cache_clear()
@@ -144,6 +144,13 @@ def test_only_signed_in_operations_carry_the_swagger_lock(review_app):
         ("GET", "/collections/{collection_id}/grants"),
         ("GET", "/manage/collections"),
     } <= locked
+
+
+def test_swagger_login_urls_derive_from_the_oidc_issuer(review_app):
+    scheme = review_app.openapi()["components"]["securitySchemes"]["Single Sign-On"]
+    flow = scheme["flows"]["authorizationCode"]
+    assert flow["authorizationUrl"] == "https://idp.test/realms/geoid/protocol/openid-connect/auth"
+    assert flow["tokenUrl"] == "https://idp.test/realms/geoid/protocol/openid-connect/token"
 
 
 @pytest.mark.parametrize("suffix", ["", "/bulk"])

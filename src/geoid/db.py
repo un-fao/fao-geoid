@@ -52,7 +52,6 @@ def _build_engine(settings: Settings) -> AsyncEngine:
         pool_size=settings.db_pool_size,
         max_overflow=settings.db_max_overflow,
         pool_timeout=settings.db_pool_timeout,
-        future=True,
         connect_args={"server_settings": server_settings},
     )
     event.listen(engine.sync_engine, "do_connect", _connect)

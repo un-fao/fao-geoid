@@ -31,6 +31,8 @@ from geoid.services.exceptions import (
 
 pytestmark = pytest.mark.unit
 
+ADMIN = Principal(subject="admin", is_admin=True)
+
 _SQUARE = {
     "type": "Feature",
     "geometry": {
@@ -60,7 +62,7 @@ async def test_create_place_raises_registry_consistency_when_incumbent_missing(m
         await registry_service.create_place(
             None,  # session is unused once insert_place is faked
             settings=Settings(),
-            principal=Principal.admin(),
+            principal=ADMIN,
             collection=collection,
             feature=feature,
         )
@@ -119,7 +121,7 @@ async def test_unknown_dbapi_sqlstate_reraises_instead_of_422(monkeypatch):
         await registry_service.create_place(
             _FakeSession(),
             settings=Settings(),
-            principal=Principal.admin(),
+            principal=ADMIN,
             collection=_collection(),
             feature=PlaceCreate.model_validate(_SQUARE),
         )
@@ -133,7 +135,7 @@ async def test_geojson_parse_sqlstate_maps_to_geometry_invalid(monkeypatch):
         await registry_service.create_place(
             session,
             settings=Settings(),
-            principal=Principal.admin(),
+            principal=ADMIN,
             collection=_collection(),
             feature=PlaceCreate.model_validate(_SQUARE),
         )
@@ -148,7 +150,7 @@ async def test_bulk_unknown_dbapi_sqlstate_aborts_the_batch(monkeypatch):
         await registry_service.create_places_bulk(
             _FakeSession(),
             settings=Settings(),
-            principal=Principal.admin(),
+            principal=ADMIN,
             collection=_collection(),
             features=[_SQUARE],
         )
@@ -159,7 +161,7 @@ async def test_bulk_geojson_parse_sqlstate_rejects_the_row(monkeypatch):
     report = await registry_service.create_places_bulk(
         _FakeSession(),
         settings=Settings(),
-        principal=Principal.admin(),
+        principal=ADMIN,
         collection=_collection(),
         features=[_SQUARE],
     )
@@ -209,7 +211,7 @@ async def test_create_place_retries_once_after_losing_registry_race(monkeypatch,
     result = await registry_service.create_place(
         session,
         settings=Settings(),
-        principal=Principal.admin(),
+        principal=ADMIN,
         collection=_collection(),
         feature=PlaceCreate.model_validate(_SQUARE),
     )
@@ -227,7 +229,7 @@ async def test_create_place_does_not_retry_external_id_conflict(monkeypatch):
         await registry_service.create_place(
             _FakeSession(),
             settings=Settings(),
-            principal=Principal.admin(),
+            principal=ADMIN,
             collection=_collection(),
             feature=PlaceCreate.model_validate(_SQUARE),
         )
@@ -243,7 +245,7 @@ async def test_bulk_retries_registry_race_and_accepts_the_incumbent(monkeypatch,
     report = await registry_service.create_places_bulk(
         _FakeSession(),
         settings=Settings(),
-        principal=Principal.admin(),
+        principal=ADMIN,
         collection=_collection(),
         features=[_SQUARE],
     )
@@ -268,7 +270,7 @@ async def test_bulk_second_race_loss_falls_back_to_geoid_conflict_reject(monkeyp
     report = await registry_service.create_places_bulk(
         _FakeSession(),
         settings=Settings(),
-        principal=Principal.admin(),
+        principal=ADMIN,
         collection=_collection(),
         features=[_SQUARE],
     )
@@ -338,7 +340,7 @@ async def test_bulk_dedup_loser_without_incumbent_aborts_the_batch(monkeypatch):
         await registry_service.create_places_bulk(
             _FakeSession(),
             settings=Settings(),
-            principal=Principal.admin(),
+            principal=ADMIN,
             collection=_collection(),
             features=[_SQUARE],
         )

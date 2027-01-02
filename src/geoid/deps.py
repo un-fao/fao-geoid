@@ -49,8 +49,7 @@ class Principal:
     """The resolved caller. Anonymous principals have ``subject is None``.
 
     ``email``/``email_verified`` are populated from the Keycloak claims (anonymous
-    principals leave them at their defaults). ``admin()`` is the sysadmin-tier
-    constructor (tests and tooling).
+    principals leave them at their defaults).
     """
 
     subject: str | None
@@ -65,10 +64,6 @@ class Principal:
     @classmethod
     def anonymous(cls) -> Principal:
         return cls(subject=None, is_admin=False)
-
-    @classmethod
-    def admin(cls) -> Principal:
-        return cls(subject="admin", is_admin=True)
 
 
 def _invalid_token() -> HTTPException:

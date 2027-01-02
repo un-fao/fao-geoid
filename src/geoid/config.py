@@ -200,20 +200,6 @@ class Settings(DatabaseSettings):
     def oidc_enabled(self) -> bool:
         return bool(self.oidc_issuer and self.oidc_jwks_url)
 
-    @property
-    def oidc_auth_url(self) -> str | None:
-        """Keycloak authorization endpoint derived from the issuer (None if unset)."""
-        if not self.oidc_issuer:
-            return None
-        return f"{self.oidc_issuer.rstrip('/')}/protocol/openid-connect/auth"
-
-    @property
-    def oidc_token_url(self) -> str | None:
-        """Keycloak token endpoint derived from the issuer (None if unset)."""
-        if not self.oidc_issuer:
-            return None
-        return f"{self.oidc_issuer.rstrip('/')}/protocol/openid-connect/token"
-
 
 @lru_cache
 def get_settings() -> Settings:

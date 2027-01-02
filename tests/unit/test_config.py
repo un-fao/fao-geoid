@@ -75,18 +75,6 @@ def test_setting_audience_alone_does_not_enable_oidc():
     assert _settings(oidc_audience="geoid-be").oidc_enabled is False
 
 
-def test_oidc_auth_and_token_urls_none_without_issuer():
-    s = _settings()
-    assert s.oidc_auth_url is None
-    assert s.oidc_token_url is None
-
-
-def test_oidc_auth_and_token_urls_derive_from_issuer():
-    s = _settings(oidc_issuer="https://idp.fao.org/realms/geoid/")
-    assert s.oidc_auth_url == "https://idp.fao.org/realms/geoid/protocol/openid-connect/auth"
-    assert s.oidc_token_url == "https://idp.fao.org/realms/geoid/protocol/openid-connect/token"
-
-
 def test_swagger_oauth2_defaults_off():
     s = _settings()
     assert s.swagger_oauth2_enabled is False
