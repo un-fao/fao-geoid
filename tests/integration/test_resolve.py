@@ -13,17 +13,9 @@ import pytest
 
 from geoid.repositories import place_repo
 
+from .feature_builders import square as _square
+
 pytestmark = pytest.mark.integration
-
-
-def _square(x: int, y: int) -> dict:
-    return {
-        "type": "Feature",
-        "geometry": {
-            "type": "Polygon",
-            "coordinates": [[[x, y], [x + 1, y], [x + 1, y + 1], [x, y + 1], [x, y]]],
-        },
-    }
 
 
 async def _mint(client, *features: dict) -> list[str]:
@@ -35,19 +27,9 @@ async def _mint(client, *features: dict) -> list[str]:
 
 
 @pytest.fixture
-async def capped_client(db_clean):
+async def capped_client(client_for_settings):
     """A client whose app sees a bulk-resolve cap of 2, for exact-boundary tests."""
-    from httpx import ASGITransport, AsyncClient
-
-    from geoid.config import Settings, get_settings
-    from geoid.main import create_app
-
-    app = create_app()
-    app.dependency_overrides[get_settings] = lambda: Settings(
-        _env_file=None, bulk_resolve_max_geoids=2
-    )
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://testserver") as http_client:
+    async with client_for_settings(bulk_resolve_max_geoids=2) as http_client:
         yield http_client
 
 
@@ -66,22 +48,24 @@ async def test_returns_each_feature_in_request_order_as_get_resolves_it(client):
         assert feature == (await client.get(f"/{feature['id']}")).json()
 
 
+async def test_resolved_coordinates_keep_nine_decimals(client, ext_collection):
+    geometry = {"type": "Point", "coordinates": [12.123456789, 41.987654321]}
+    feature = {"type": "Feature", "id": "precise", "geometry": geometry}
+    resp = await client.post(f"/collections/{ext_collection}/items", json=feature)
+    geoid = resp.json()["geoid"]
+
+    by_geoid = (await client.get(f"/{geoid}")).json()
+    by_id = (await client.get(f"/collections/{ext_collection}/external/precise")).json()
+    bulk = (await client.post("/bulk_resolve", json={"geoids": [geoid]})).json()["features"][0]
+
+    assert [found["geometry"] for found in (by_geoid, by_id, bulk)] == [geometry] * 3
+
+
 async def test_duplicate_geoids_are_returned_once(client):
     (geoid,) = await _mint(client, _square(0, 0))
     missing = str(uuid.uuid4())
 
-    resp = await client.post("/bulk_resolve", json={"geoids": [geoid, missing, geoid, missing]})
-
-    body = resp.json()
-    assert [feature["id"] for feature in body["features"]] == [geoid]
-    assert body["not_found"] == [missing]
-
-
-async def test_unknown_geoids_are_listed_in_not_found(client):
-    (geoid,) = await _mint(client, _square(0, 0))
-    missing = str(uuid.uuid4())
-
-    resp = await client.post("/bulk_resolve", json={"geoids": [missing, geoid]})
+    resp = await client.post("/bulk_resolve", json={"geoids": [missing, geoid, missing, geoid]})
 
     assert resp.status_code == 200
     body = resp.json()

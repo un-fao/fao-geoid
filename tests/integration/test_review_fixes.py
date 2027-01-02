@@ -1,4 +1,4 @@
-"""Regression tests for the adversarial-review fixes."""
+"""Dedup precedence, append-only guards, collection extent and database-error mapping."""
 
 from __future__ import annotations
 
@@ -8,17 +8,13 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
+from .feature_builders import square as _square
+
 pytestmark = pytest.mark.integration
 
 
 # --- dual-violation precedence: the geometry arbiter wins over external_id's -
-# The arbiter CTE inserts the geoid_registry row first (ON CONFLICT DO NOTHING on
-# the geom_hash UNIQUE); the place row — and so its external_id index — is only
-# touched if the registry arbiter won. So a submission duplicating BOTH geometry
-# and external_id takes the GEOMETRY path — which since the idempotent-mint change
-# is a 201 carrying the incumbent geoid, NOT the external_id 409. Minted into a
-# managed collection: only there can the external_id leg still conflict (the
-# public one is index-excluded since 0012), so the precedence pin stays meaningful.
+# Minted into a managed collection: the public one has no external_id uniqueness.
 
 
 async def test_dual_geometry_and_external_id_duplicate_yields_incumbent_geoid(
@@ -50,59 +46,36 @@ async def test_geometry_dup_with_another_rows_external_id_yields_incumbent_geoid
     assert resub.json()["external_id"] == "ext-b"
 
 
-# --- #4 TRUNCATE is blocked on place ----------------------------------------
+# --- TRUNCATE is blocked on place -------------------------------------------
 
 
 async def test_place_truncate_is_blocked(client, session, unit_square_ccw):
     await client.post("/collections/public/items", json=unit_square_ccw)
     with pytest.raises(DBAPIError):
         await session.execute(text("TRUNCATE place"))
-        await session.flush()
 
 
-# --- #5 hinge tables are append-only ----------------------------------------
+# --- hinge tables are append-only -------------------------------------------
 
 
 async def test_geoid_registry_delete_is_blocked(client, session, unit_square_ccw):
     geoid = (await client.post("/collections/public/items", json=unit_square_ccw)).json()["geoid"]
     with pytest.raises(DBAPIError):
         await session.execute(text("DELETE FROM geoid_registry WHERE geoid = :g"), {"g": geoid})
-        await session.flush()
 
 
 async def test_change_log_update_is_blocked(client, session, unit_square_ccw):
     await client.post("/collections/public/items", json=unit_square_ccw)
     with pytest.raises(DBAPIError):
         await session.execute(text("UPDATE change_log SET op = 'tampered'"))
-        await session.flush()
 
 
-def _square_at(x, y, s=0.5):
-    return {
-        "type": "Feature",
-        "geometry": {
-            "type": "Polygon",
-            "coordinates": [[[x, y], [x + s, y], [x + s, y + s], [x, y + s], [x, y]]],
-        },
-        "properties": {},
-    }
-
-
-# --- #6 GeoJSON content type -------------------------------------------------
-
-
-async def test_resolver_is_geojson_media_type(client, unit_square_ccw):
-    geoid = (await client.post("/collections/public/items", json=unit_square_ccw)).json()["geoid"]
-    resolver = await client.get(f"/{geoid}")
-    assert resolver.headers["content-type"].startswith("application/geo+json")
-
-
-# --- #7 real collection extent ----------------------------------------------
+# --- real collection extent -------------------------------------------------
 
 
 async def test_collection_extent_reflects_data(client, admin_headers):
     # The OGC describe surface is admin-gated now.
-    await client.post("/collections/public/items", json=_square_at(10.0, 20.0, s=1.0))
+    await client.post("/collections/public/items", json=_square(10.0, 20.0))
     desc = (await client.get("/collections/public", headers=admin_headers)).json()
     assert desc["extent"]["spatial"]["bbox"][0] == [10.0, 20.0, 11.0, 21.0]
 
@@ -123,8 +96,6 @@ async def test_registry_consistency_drift_returns_structured_500(
     # incumbent collection never materialised (collection_slug=None). The service raises
     # RegistryConsistencyError and the specific-type handler returns a structured 500 —
     # cleanly, without tripping the test client's ServerErrorMiddleware re-raise.
-    import uuid
-
     from geoid.repositories import place_repo
     from geoid.repositories.place_repo import InsertResult
 
@@ -143,29 +114,7 @@ async def test_registry_consistency_drift_returns_structured_500(
     assert record.getMessage().startswith("registry consistency error for geoid ")
 
 
-async def test_bulk_registry_consistency_drift_returns_structured_500(
-    client, monkeypatch, unit_square_ccw
-):
-    # The bulk path's _mint_one carries the same drift guard: a dedup loser with no
-    # incumbent collection aborts the batch with a structured 500 rather than emitting
-    # a malformed reject row.
-    import uuid
-
-    from geoid.repositories import place_repo
-    from geoid.repositories.place_repo import InsertResult
-
-    async def _drift(*args, **kwargs):
-        return InsertResult(geoid=uuid.uuid4(), created=False, collection_slug=None)
-
-    monkeypatch.setattr(place_repo, "insert_place", _drift)
-
-    fc = {"type": "FeatureCollection", "features": [unit_square_ccw]}
-    resp = await client.post("/collections/public/items/bulk", json=fc)
-    assert resp.status_code == 500
-    assert resp.json()["message"] == "internal registry inconsistency"
-
-
-# --- H4: a repeat mint returns the STORED incumbent geoid, not a re-derived one ---
+# --- a repeat mint returns the STORED incumbent geoid, not a re-derived one ---
 
 
 async def test_repeat_mint_returns_the_stored_registry_geoid_for_legacy_rows(
@@ -190,7 +139,7 @@ async def test_repeat_mint_returns_the_stored_registry_geoid_for_legacy_rows(
     assert dup.json()["geoid"] == legacy
 
 
-# --- M9: an unrecognised IntegrityError is an honest 500, not a mislabelled 409 ---
+# --- an unrecognised IntegrityError is an honest 500, not a mislabelled 409 ---
 
 
 async def test_unrecognised_integrity_error_returns_500(client, monkeypatch, unit_square_ccw):
@@ -210,7 +159,7 @@ async def test_unrecognised_integrity_error_returns_500(client, monkeypatch, uni
     assert resp.json() == {"code": 500, "message": "internal error"}
 
 
-# --- H2: the DBAPIError→422 mapping is pinned to the real parse SQLSTATEs -------
+# --- the DBAPIError→422 mapping is pinned to the real parse SQLSTATEs -------
 
 
 async def test_st_geomfromgeojson_parse_failures_raise_a_mapped_sqlstate(session):

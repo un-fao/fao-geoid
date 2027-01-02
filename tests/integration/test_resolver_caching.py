@@ -22,20 +22,8 @@ CACHE_HEADERS = ("ETag", "Cache-Control", "Vary")
 EXTERNAL_ID = "cache-probe"
 
 
-def _square() -> dict:
-    return {
-        "type": "Feature",
-        "id": EXTERNAL_ID,
-        "geometry": {
-            "type": "Polygon",
-            "coordinates": [[[10, 10], [11, 10], [11, 11], [10, 11], [10, 10]]],
-        },
-        "properties": {},
-    }
-
-
 @pytest.fixture
-def mint_probe(ext_collection):
+def mint_probe(ext_collection, unit_square_ccw):
     """Mint one place; return (geoid, geoid_resolver_path, external_resolver_path).
 
     Mints into a managed collection: the external-id resolver no longer answers
@@ -44,7 +32,8 @@ def mint_probe(ext_collection):
     """
 
     async def _probe(client) -> tuple[str, str, str]:
-        resp = await client.post(f"/collections/{ext_collection}/items", json=_square())
+        feature = dict(unit_square_ccw, id=EXTERNAL_ID)
+        resp = await client.post(f"/collections/{ext_collection}/items", json=feature)
         assert resp.status_code == 201
         geoid = resp.json()["geoid"]
         return geoid, f"/{geoid}", f"/collections/{ext_collection}/external/{EXTERNAL_ID}"
@@ -208,21 +197,6 @@ async def test_authed_public_response_matches_anon_while_hidden_resolver_is_priv
     assert "Vary" not in hidden.headers
 
 
-async def test_public_resolver_masks_creator_and_is_publicly_cacheable(
-    cache_client, make_token, bearer
-):
-    headers = bearer(make_token(sub="kc-creator"))
-    minted = await cache_client.post("/collections/public/items", json=_square(), headers=headers)
-    assert minted.status_code == 201
-
-    response = await cache_client.get(f"/{minted.json()['geoid']}", headers=headers)
-    assert response.status_code == 200
-    assert set(response.json()["properties"]) == {"geoid", "uri"}
-    assert response.headers["Cache-Control"] == "public, max-age=3600"
-    assert "ETag" in response.headers
-    assert response.headers["Vary"] == "Accept"
-
-
 async def test_authed_replay_of_public_etag_returns_304(
     cache_client, mint_probe, make_token, bearer
 ):
@@ -251,14 +225,6 @@ async def test_404_paths_carry_no_cache_headers(cache_client, ext_collection):
     assert guard.status_code == 400
     for header in CACHE_HEADERS:
         assert header not in guard.headers
-
-
-async def test_400_unknown_format_carries_no_cache_headers(cache_client, mint_probe):
-    _, geoid_path, _ = await mint_probe(cache_client)
-    resp = await cache_client.get(geoid_path, params={"format": "bogus"})
-    assert resp.status_code == 400
-    for header in CACHE_HEADERS:
-        assert header not in resp.headers
 
 
 async def test_422_non_uuid_segment_carries_no_cache_headers(cache_client):

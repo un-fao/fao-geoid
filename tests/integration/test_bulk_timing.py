@@ -16,10 +16,8 @@ import math
 import time
 
 import pytest
-from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
 
-from geoid.config import Settings, get_settings
 from geoid.repositories import place_repo
 
 pytestmark = pytest.mark.integration
@@ -65,17 +63,9 @@ def _distinct_square(i: int) -> dict:
 
 
 @pytest.fixture
-async def deployed_scale_client(db_clean):
+async def deployed_scale_client(client_for_settings):
     """A client whose app allows the DEPLOYED bulk cap (code default is 1000)."""
-    from geoid.main import create_app
-
-    settings = Settings(_env_file=None, bulk_max_features=_DEPLOYED_BULK_MAX)
-    app = create_app()
-    app.dependency_overrides[get_settings] = lambda: settings
-    transport = ASGITransport(app=app)
-    async with AsyncClient(
-        transport=transport, base_url="http://testserver", timeout=_CEILING_SECONDS
-    ) as http_client:
+    async with client_for_settings(bulk_max_features=_DEPLOYED_BULK_MAX) as http_client:
         yield http_client
 
 

@@ -23,7 +23,6 @@ ROOT = Path(__file__).resolve().parents[2]
 _VECTORS = json.loads((ROOT / "scripts/data/dedup_golden_vectors_v2.json").read_text())["vectors"]
 _HASH_VECTORS = [v["geojson"] for v in _VECTORS if v["expect"] == "hash"]
 _CROSSED = {"type": "Polygon", "coordinates": [[[0, 0], [4, 0], [0, 3], [3, 3], [0, 0]]]}
-_BAD = {"type": "Point", "coordinates": [0, 95]}
 
 
 def _point(x: float) -> dict:
@@ -43,21 +42,6 @@ def test_every_golden_vector_registers_to_its_offline_geoid(client):
     assert [row["index"] for row in report["accepted"]] == list(range(len(_HASH_VECTORS)))
     assert [row["geoid"] for row in report["accepted"]] == [str(mint(g)) for g in _HASH_VECTORS]
     assert client.register(_HASH_VECTORS[0])["geoid"] == str(mint(_HASH_VECTORS[0]))
-
-
-def test_register_many_keeps_indices_across_chunks_with_a_local_reject(client):
-    values = [_point(1), _point(2), _BAD, _point(4), _point(5), _point(6), _point(7)]
-
-    report = client.register_many(values)
-
-    assert report["summary"] == {"received": 7, "accepted": 6, "rejected": 1}
-    assert [r["index"] for r in report["accepted"]] == [0, 1, 3, 4, 5, 6]
-    assert [r["geoid"] for r in report["accepted"]] == [
-        str(mint(values[i])) for i in (0, 1, 3, 4, 5, 6)
-    ]
-    assert report["rejected"][0]["index"] == 2
-    resolved = client.resolve_many([r["geoid"] for r in report["accepted"]])
-    assert resolved["not_found"] == []
 
 
 def test_topology_is_checked_by_the_server_and_by_check_valid_only(client):

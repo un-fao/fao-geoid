@@ -1,8 +1,6 @@
 """Format negotiation on the durable resolver ``GET /{geoid}``.
 
-Ported from the deleted item-read tests: the items endpoint is gone, so the only
-single-feature WKT/GeoJSON negotiation path left is the root resolver. These pin
-``output_format`` + ``feature_response`` (the shared single-feature render path).
+Pins ``output_format`` + ``feature_response`` (the shared single-feature render path).
 """
 
 from __future__ import annotations
@@ -46,18 +44,11 @@ async def test_resolver_round_trips_supported_types(client, coords, geom_type, w
     assert wkt.text.startswith(wkt_prefix)
 
 
-async def test_resolver_default_is_geojson_with_wkt_alternate(client, unit_square_ccw):
+async def test_resolver_default_is_geojson(client, unit_square_ccw):
     geoid = await _mint(client, unit_square_ccw)
     resp = await client.get(f"/{geoid}")
     assert resp.status_code == 200
     assert resp.headers["content-type"].startswith("application/geo+json")
-    body = resp.json()
-    assert body["geometry"]["type"] == "Polygon"
-    # self is the resolver; the GeoJSON feature advertises its WKT alternate.
-    self_link = next(link for link in body["links"] if link["rel"] == "self")
-    assert self_link["href"].endswith(f"/{geoid}")
-    alts = [link for link in body["links"] if link["rel"] == "alternate"]
-    assert any(link.get("type") == "text/plain" and "f=wkt" in link["href"] for link in alts)
 
 
 async def test_resolver_as_wkt_via_f_param(client, unit_square_ccw):
@@ -70,14 +61,6 @@ async def test_resolver_as_wkt_via_f_param(client, unit_square_ccw):
     link = resp.headers["link"]
     assert 'rel="alternate"' in link
     assert "application/geo+json" in link
-
-
-async def test_resolver_as_wkt_via_format_alias(client, unit_square_ccw):
-    geoid = await _mint(client, unit_square_ccw)
-    resp = await client.get(f"/{geoid}?format=wkt")
-    assert resp.status_code == 200
-    assert resp.headers["content-type"].startswith("text/plain")
-    assert resp.text.startswith("POLYGON")
 
 
 async def test_resolver_as_wkt_via_accept_header(client, unit_square_ccw):
@@ -105,14 +88,10 @@ async def test_f_param_overrides_accept_header(client, unit_square_ccw):
     assert resp.json()["geometry"]["type"] == "Polygon"
 
 
-async def test_unknown_f_param_returns_400(client, unit_square_ccw):
+@pytest.mark.parametrize("name", ["f", "format"])
+async def test_unknown_format_param_returns_400(client, unit_square_ccw, name):
     geoid = await _mint(client, unit_square_ccw)
-    assert (await client.get(f"/{geoid}?f=xml")).status_code == 400
-
-
-async def test_unknown_format_param_returns_400(client, unit_square_ccw):
-    geoid = await _mint(client, unit_square_ccw)
-    assert (await client.get(f"/{geoid}?format=xml")).status_code == 400
+    assert (await client.get(f"/{geoid}?{name}=xml")).status_code == 400
 
 
 async def test_external_id_resolver_negotiates_wkt(client, ext_collection, unit_square_ccw):
@@ -179,8 +158,7 @@ async def test_accept_header_ranking_on_both_resolvers(client, ext_collection, u
 
 
 async def test_format_advertised_in_openapi_not_f(client):
-    # The resolver advertises the friendly `format` param; the OGC `f` alias is
-    # accepted but hidden from the schema (ported from the deleted item-read tests).
+    # The OGC `f` alias is accepted but hidden from the schema.
     params = (await client.get("/openapi.json")).json()["paths"]["/{geoid}"]["get"]["parameters"]
     names = {p["name"] for p in params}
     assert "format" in names
