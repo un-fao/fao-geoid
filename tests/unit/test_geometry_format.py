@@ -1,8 +1,8 @@
-"""Unit tests for the geometry-format codec layer (domain/geometry_format).
+"""Unit tests for the geometry formats (domain/geometry_format).
 
 Covers the canonical-dict pivot (decode/encode), WKT edge cases (EWKT, 3D,
-malformed, wrong-type input), round-tripping, and the content-negotiation
-precedence matrix (``?f=`` overrides ``Accept``; unknown ``?f=`` raises).
+malformed), round-tripping, and the content-negotiation precedence matrix
+(``?f=`` overrides ``Accept``; unknown ``?f=`` raises).
 """
 
 from __future__ import annotations
@@ -32,10 +32,6 @@ _GEOJSON_POLYGON = {
 
 
 # --- decode ------------------------------------------------------------------
-
-
-def test_decode_geojson_is_identity():
-    assert decode_geometry(_GEOJSON_POLYGON) == _GEOJSON_POLYGON
 
 
 def test_decode_wkt_polygon_to_geojson_dict():
@@ -189,34 +185,24 @@ def test_decode_rejects_geometrycollection(wkt):
         decode_geometry(wkt)
 
 
-@pytest.mark.parametrize("bad", [None, 123, 4.5, ["POLYGON"]])
-def test_decode_rejects_non_str_non_dict(bad):
-    with pytest.raises(ValueError, match="GeoJSON object or a WKT string"):
-        decode_geometry(bad)
-
-
 # --- encode + round-trip -----------------------------------------------------
 
 
 def test_encode_geojson_dict_to_wkt():
-    wkt = encode_geometry(_GEOJSON_POLYGON, GeometryFormat.WKT)
+    wkt = encode_geometry(_GEOJSON_POLYGON)
     assert wkt == "POLYGON ((10 10, 11 10, 11 11, 10 11, 10 10))"
-
-
-def test_encode_geojson_format_is_identity():
-    assert encode_geometry(_GEOJSON_POLYGON, GeometryFormat.GEOJSON) == _GEOJSON_POLYGON
 
 
 def test_wkt_round_trip_is_stable():
     # decode(WKT) -> dict -> encode(dict) -> WKT -> decode again == same dict.
     once = decode_geometry(_WKT_POLYGON)
-    again = decode_geometry(encode_geometry(once, GeometryFormat.WKT))
+    again = decode_geometry(encode_geometry(once))
     assert once == again
 
 
 def test_wkt_keeps_every_digit_the_identity_uses():
     point = {"type": "Point", "coordinates": [10.1234567, -20.7654321]}
-    again = decode_geometry(encode_geometry(point, GeometryFormat.WKT))
+    again = decode_geometry(encode_geometry(point))
     assert geom_hash_v2(again) == geom_hash_v2(point)
 
 

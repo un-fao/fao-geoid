@@ -373,9 +373,5 @@ async def collection_extents(
         ) s
         """
     )
-    rows = (await session.execute(stmt, {"ids": list(collection_ids)})).all()
-    out: dict[uuid.UUID, tuple[float, float, float, float]] = {}
-    for r in rows:
-        if r[1] is not None:
-            out[r[0]] = (float(r[1]), float(r[2]), float(r[3]), float(r[4]))
-    return out
+    rows = (await session.execute(stmt, {"ids": collection_ids})).all()
+    return {r[0]: (r[1], r[2], r[3], r[4]) for r in rows}

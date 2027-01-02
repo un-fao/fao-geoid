@@ -6,7 +6,7 @@
   rule itself stands unchanged (and ADR-007's degeneracy rejection reuses its rationale).
 - **Extends:** ADR-004 (deterministic geoid; recipe frozen),
   [ADR-005](ADR-005-point-geometries.md) (point/multipoint support)
-- **Implemented by:** `schemas/place._has_z` + the `_validate_geometry` 2D-only check (GeoJSON;
+- **Implemented by:** the `schemas/place._validate_geometry` 2D-only check (GeoJSON;
   renamed from `_validate_lonlat_bounds` by [ADR-012](ADR-012-latitude-only-coordinate-bounds.md)),
   and `domain/geometry_format._check_wkt_text` (WKT)
 - **Amended:** WKT Z and M are now rejected by the WKT codec, from the text, before GEOS parses it.
