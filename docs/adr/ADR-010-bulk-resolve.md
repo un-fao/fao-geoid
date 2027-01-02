@@ -61,6 +61,4 @@ geometries expected. Streaming the FeatureCollection is the upgrade path if a la
 
 ## Consequences
 
-- The public surface is four operations: mint, bulk mint, resolve, bulk resolve.
-- A bulk resolve response carries no caching; repeated reads of the same set cost a query each.
 - GeoJSON only. A multi-feature WKT representation has no natural form and is not offered.

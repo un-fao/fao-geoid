@@ -1,12 +1,9 @@
 """OGC API Features read router — landing, conformance, collections.
 
-The item read surface (Features listing / CQL2 filtering / queryables / single
-feature) has been removed: no endpoint may enumerate, filter, or search a
-collection's geometries. Resolving a geoid you already hold is the durable
-``GET /{geoid}`` resolver (``api/places.py``), the only resolution path.
-Listing/describing collections is kept but gated behind the sysadmin role
-(``require_admin``), matching ``GET /manage/collections``. Landing and
-``/conformance`` stay public.
+No endpoint may enumerate, filter, or search a collection's geometries. Resolving an
+identifier you already hold lives in ``api/places.py``. Listing and describing
+collections needs the sysadmin role (``require_admin``), matching
+``GET /manage/collections``. Landing and ``/conformance`` are public.
 """
 
 from __future__ import annotations

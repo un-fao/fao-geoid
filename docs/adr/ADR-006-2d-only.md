@@ -6,15 +6,12 @@
   rule itself stands unchanged (and ADR-007's degeneracy rejection reuses its rationale).
 - **Extends:** ADR-004 (deterministic geoid; recipe frozen),
   [ADR-005](ADR-005-point-geometries.md) (point/multipoint support)
-- **Implemented by:** the `schemas/place._validate_geometry` 2D-only check (GeoJSON;
-  renamed from `_validate_lonlat_bounds` by [ADR-012](ADR-012-latitude-only-coordinate-bounds.md)),
-  and `domain/geometry_format._check_wkt_text` (WKT)
+- **Implemented by:** the `schemas/place._validate_geometry` 2D-only check (GeoJSON), and
+  `domain/geometry_format._check_wkt_text` (WKT)
 - **Amended:** WKT Z and M are now rejected by the WKT codec, from the text, before GEOS parses it.
   GEOS before 3.12 infers XY for a point whose third ordinate is NaN, so a declared Z could vanish
   before the schema saw it and mint the XY geoid; checking the text gives the same result on every
   GEOS build. GeoJSON Z is still rejected at the validator.
-- **Reverses:** the `WktCodec` docstring's implicit "keep Z, don't fix it" stance (originally the
-  codec kept Z and the schema rejected it; since the amendment above, the codec rejects it)
 
 ## Context
 
@@ -50,9 +47,4 @@ with the same message (see *Amended* above).
 
 ## Consequences
 
-- **(+)** 2D-only is now deliberate, stack-independent, and unit-tested — the assertion
-  `test_3d_point_rejected_422` that was previously impossible (stack-divergent) now passes on the local
-  stack because rejection is pre-DB.
-- **(+)** Honest 422 message ("3D (Z) coordinates are not supported: GeoID is 2D-only …") instead of the
-  misleading "unparseable GeoJSON geometry".
 - **(=)** No identity change, no migration, no recipe change. Existing geoids are untouched.

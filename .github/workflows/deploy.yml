@@ -85,11 +85,9 @@ jobs:
           --cov-report=term-missing
           --cov-fail-under=80
 
-  # Build the image in PARALLEL with lint+test (no `needs:`) instead of after the test
-  # gate — the build doesn't depend on test results, so overlapping it shaves the 86s
-  # build off the critical path. `deploy` still gates on lint+test+build, so nothing
-  # ships unless the suite is green; a built-but-untested :{sha} image is simply never
-  # deployed. :latest is used ONLY as the Cloud Build layer cache source, never for deploy.
+  # Runs in PARALLEL with lint+test (no `needs:`) to save time; `deploy` gates on all
+  # three, so a built-but-untested :{sha} image is never deployed. :latest is used ONLY
+  # as the Cloud Build layer cache source, never for deploy.
   build:
     # Only a server release (tag v*) builds for production; a Release made by mistake
     # from a client-v* tag (the fao-geoid package's tags) neither builds nor deploys.
@@ -167,10 +165,6 @@ jobs:
         run: |
           echo "IMAGE=${REGION}-docker.pkg.dev/${PROJECT}/${ARTIFACT_REGISTRY}/${SERVICE}:${{ github.sha }}" >> "$GITHUB_ENV"
 
-      # The image is built+pushed by the parallel `build` job above (deploy needs: build),
-      # so it's already in Artifact Registry under :{sha}. Deploy only resolves the same
-      # deterministic ref (no rebuild) and ships it.
-
       # Idempotent `alembic upgrade head`, blocking: --wait fails the step (and the
       # deploy) if the migration job exits non-zero. --max-retries 0 = no silent retry.
       # On an empty database migration 0012 creates the public collection under this name
@@ -201,13 +195,9 @@ jobs:
             --project "$PROJECT" \
             --wait
 
-      # Golden-vector identity canary: recipe v2 (migration 0008, ADR-007) is
-      # engine-independent, so this asserts the DEPLOYED geoid_geom_hash_v2 (and the
-      # geoid_geom_hash_default wrapper the arbiter uses) is byte-identical to the
-      # pure-Python reference that generated the corpus — any drift (exit 3) fails
-      # the deploy HERE, before the service ships. Runs after migrate (the function
-      # must exist). The script falls back to GEOID_DATABASE_URL (asyncpg scheme
-      # normalized) when --dsn is absent.
+      # Asserts the DEPLOYED SQL identity recipe matches the Python reference (ADR-007);
+      # drift (exit 3) fails the deploy HERE, before the service ships. Runs after
+      # migrate (the function must exist) and reads its DSN from GEOID_DATABASE_URL.
       - name: Golden-vector identity canary (Cloud Run Job)
         run: |
           gcloud run jobs deploy "${SERVICE}-vectors-check" \
@@ -230,11 +220,9 @@ jobs:
 
       - name: Deploy service (Cloud Run)
         run: |
-          # Auth is Keycloak-only: the issuer + JWKS URL are REQUIRED (the service
-          # refuses to boot without them outside development) and come from the
-          # selected GitHub Environment's vars — realm <realm> at review,
-          # <realm> in production. Audience/roles-client/admin-role use the
-          # config.py defaults. The Swagger SSO sign-in button is on in both envs.
+          # The OIDC issuer + JWKS URL are REQUIRED (the service refuses to boot without
+          # them outside development) and come from the selected GitHub Environment's
+          # vars. Audience/roles-client/admin-role use the config.py defaults.
           gcloud run deploy "$SERVICE" \
             --image "$IMAGE" \
             --region "$REGION" \
@@ -255,15 +243,12 @@ jobs:
             --timeout 600 \
             --concurrency 16 \
             --cpu-boost
-          # Connection/memory budget (kept coherent on purpose): pool 5 + overflow 15
-          # = 20 conns/instance x 4 max instances = 80, leaving headroom under a small
-          # Cloud SQL tier's ~100 max_connections for the migrate/canary jobs and ops.
-          # Per-environment shape: production runs warm (min-instances 1, 4 GiB —
-          # perf finding F1 / decision D1, 2026-07-11) while review stays
-          # scale-to-zero (min 0, 1 GiB). --concurrency 16 bounds how many (up to
-          # 4000-feature bulk bodies one instance parses at once — sized and
-          # capacity-certified against the SMALLER review instance (1 GiB); the Cloud
-          # Run default of 80 was an OOM risk. Production has the same cap with 4 GiB.
+          # Connection budget (kept coherent on purpose): pool 5 + overflow 15 = 20
+          # conns/instance x 4 max instances = 80. Cloud Run can briefly exceed the instance
+          # maximum, so Cloud SQL max_connections must be well above 80.
+          # --concurrency 16 bounds how many 4000-feature bulk bodies one instance parses
+          # at once, sized for the SMALLER review instance (1 GiB); the Cloud Run default
+          # of 80 was an OOM risk.
 
       - name: Install uv (for the smoke script)
         uses: astral-sh/setup-uv@v8.2.0

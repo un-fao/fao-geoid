@@ -1,7 +1,7 @@
 name: CI
 
-# review is included so test-/scripts-only pushes (outside deploy.yml's path
-# filter, which embeds its own lint+test) still get a CI run.
+# review is included so pushes outside deploy.yml's path filter (tests, docs, samples)
+# still get a CI run; deploy.yml embeds its own lint+test.
 on:
   push:
     branches: [main, review]

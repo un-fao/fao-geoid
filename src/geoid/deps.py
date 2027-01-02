@@ -1,4 +1,4 @@
-"""Request-scoped dependencies: the auth seam and the DB session.
+"""Request-scoped dependencies: the auth seam.
 
 **Keycloak-only.** ``require_principal`` resolves the caller from a Keycloak RS256
 JWT: no credentials → anonymous (a valid outcome; routes decide whether anonymity
@@ -82,8 +82,7 @@ def get_jwks_client() -> PyJWKClient | None:
     client caches the parsed JWKS in-process for 300 s, so the blocking fetch happens
     at most once per window, and a key the realm removes stops validating when that
     cache expires. PyJWT's per-``kid`` cache (``cache_keys``) stays off: it never
-    expires, so it would keep accepting a removed key until restart. PyJWT is
-    imported lazily so importing this module never requires the ``oidc`` extra.
+    expires, so it would keep accepting a removed key until restart.
     """
     settings = get_settings()
     if not settings.oidc_enabled:
@@ -142,10 +141,9 @@ async def require_principal(
 ) -> Principal:
     """Resolve the caller's identity. Anonymous is a valid (non-error) outcome.
 
-    Dispatch: no Bearer credential (none at all, or another scheme) → anonymous;
-    when OIDC is enabled, validate as a Keycloak JWT; otherwise 401 (a bare
-    development config is anonymous-only). ``settings``/``jwks_client`` are injected (not fetched
-    directly) so the auth path honours ``app.dependency_overrides`` in tests.
+    No Bearer credential means none at all, or another scheme. ``settings`` and
+    ``jwks_client`` are injected (not fetched directly) so the auth path honours
+    ``app.dependency_overrides`` in tests.
     """
     return await principal_from_credentials(creds, settings, jwks_client)
 

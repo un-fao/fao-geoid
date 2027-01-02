@@ -1,12 +1,9 @@
 """Per-collection grant management (owner or sysadmin).
 
-Collections are created via the admin ``/manage/collections`` alias; this router
+Collections are created via the admin ``POST /manage/collections``; this router
 manages the **grant ladder** on an existing collection — listing, granting/
 re-granting a role by email, and revoking. Each route authorizes itself via
-:mod:`geoid.services.authz_service` (the router carries no blanket dependency), and
-the method+path of every route is distinct from the OGC GET read surface, so nothing
-here shadows it. Mounted before the ``places`` ``/{geoid}`` catch-all so these literal
-``/collections/...`` routes win.
+:mod:`geoid.services.authz_service` (the router carries no blanket dependency).
 """
 
 from __future__ import annotations

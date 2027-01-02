@@ -1,9 +1,4 @@
-"""The online client: resolve and register through the public GeoID API.
-
-It never talks to the database. The server validates, deduplicates, computes the
-authoritative hash, records provenance and commits; a received 201/200 means the
-write is committed.
-"""
+"""The online client: resolve and register through the public GeoID API."""
 
 from __future__ import annotations
 
