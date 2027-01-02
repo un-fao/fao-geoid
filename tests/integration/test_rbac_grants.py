@@ -1,69 +1,25 @@
 """Integration: per-collection grant ladder (viewer < editor < owner) on the
 write + manage paths, plus Keycloak-``sub`` backfill on first authorized access.
 
-These pin who may WRITE to a collection and who may MANAGE its grants. Resolver
-metadata visibility (membership-based and ``public_read``-independent) is pinned
-in ``test_private_collections.py``; ``GET /collections`` stays admin-gated.
+These pin how a grant is changed, claimed and matched to its holder. Which role may
+write, and which caller sees the full metadata, is pinned in ``test_authz_scenarios.py``.
 """
 
 from __future__ import annotations
 
 import pytest
 
-pytestmark = pytest.mark.integration
+from .grant_helpers import ADMIN
+from .grant_helpers import create as _create
+from .grant_helpers import grant as _grant
 
-# Module helpers close over ADMIN; the autouse fixture repopulates it per test
-# with a fresh sysadmin JWT (there is no static credential to inline anymore).
-ADMIN: dict[str, str] = {}
+pytestmark = pytest.mark.integration
 
 
 @pytest.fixture(autouse=True)
 def _admin_credential(admin_headers):
     ADMIN.clear()
     ADMIN.update(admin_headers)
-
-
-async def _create(client, slug: str, **over) -> None:
-    body = {"id": slug, "public_write": False, **over}
-    resp = await client.post("/manage/collections", headers=ADMIN, json=body)
-    assert resp.status_code == 201, resp.text
-
-
-async def _grant(client, slug: str, email: str, role: str) -> None:
-    resp = await client.post(
-        f"/collections/{slug}/grants", headers=ADMIN, json={"email": email, "role": role}
-    )
-    assert resp.status_code == 201, resp.text
-
-
-async def test_editor_writes_viewer_and_nongrantee_cannot(
-    oidc_client, make_token, bearer, unit_square_ccw, other_square
-):
-    await _create(oidc_client, "team")
-    await _grant(oidc_client, "team", "editor@x.org", "editor")
-    await _grant(oidc_client, "team", "viewer@x.org", "viewer")
-
-    editor = bearer(make_token(sub="kc-ed", email="editor@x.org"))
-    viewer = bearer(make_token(sub="kc-vw", email="viewer@x.org"))
-    stranger = bearer(make_token(sub="kc-st", email="stranger@x.org"))
-
-    assert (
-        await oidc_client.post("/collections/team/items", headers=editor, json=unit_square_ccw)
-    ).status_code == 201
-    assert (
-        await oidc_client.post("/collections/team/items", headers=viewer, json=other_square)
-    ).status_code == 403
-    assert (
-        await oidc_client.post("/collections/team/items", headers=stranger, json=other_square)
-    ).status_code == 403
-
-
-async def test_sysadmin_jwt_bypasses_grants(oidc_client, make_token, bearer, unit_square_ccw):
-    await _create(oidc_client, "bypass")
-    admin = bearer(make_token(sub="kc-adm", email="adm@fao.org", roles=["geoid.sysadmin"]))
-    assert (
-        await oidc_client.post("/collections/bypass/items", headers=admin, json=unit_square_ccw)
-    ).status_code == 201
 
 
 async def test_owner_can_manage_grants(oidc_client, make_token, bearer):
@@ -274,28 +230,6 @@ async def test_owner_cannot_grant_the_owner_role(oidc_client, make_token, bearer
     assert resp.json()["collection"] == "og"
 
 
-async def test_sysadmin_grants_the_owner_role(oidc_client):
-    await _create(oidc_client, "og-adm")
-    resp = await oidc_client.post(
-        "/collections/og-adm/grants", headers=ADMIN, json={"email": "peer@x.org", "role": "owner"}
-    )
-    assert resp.status_code == 201
-    assert resp.json()["role"] == "owner"
-
-
-async def test_owner_still_grants_editor_and_viewer(oidc_client, make_token, bearer):
-    await _create(oidc_client, "og-ev")
-    await _grant(oidc_client, "og-ev", "boss@x.org", "owner")
-    boss = bearer(make_token(sub="kc-boss", email="boss@x.org"))
-    for role in ("editor", "viewer"):
-        resp = await oidc_client.post(
-            "/collections/og-ev/grants",
-            headers=boss,
-            json={"email": f"{role}@x.org", "role": role},
-        )
-        assert resp.status_code == 201, resp.text
-
-
 async def test_owner_can_demote_another_owner_to_editor(oidc_client, make_token, bearer):
     # The gate covers GRANTING owner, not managing an existing one: a demotion's
     # target role is editor, so an owner may still apply it (spec is silent; pinned).
@@ -332,25 +266,3 @@ async def test_anonymous_grant_routes_are_401(oidc_client):
         )
     ).status_code == 401
     assert (await oidc_client.delete("/collections/anon401/grants/a@x.org")).status_code == 401
-
-
-# --- M16(b): the bulk route honors the same grant ladder ------------------------
-
-
-async def test_bulk_editor_jwt_accepted_viewer_jwt_403(
-    oidc_client, make_token, bearer, unit_square_ccw, other_square
-):
-    await _create(oidc_client, "bulkg")
-    await _grant(oidc_client, "bulkg", "ed@x.org", "editor")
-    await _grant(oidc_client, "bulkg", "vw@x.org", "viewer")
-    fc = {"type": "FeatureCollection", "features": [unit_square_ccw, other_square]}
-
-    editor = bearer(make_token(sub="kc-e", email="ed@x.org"))
-    ok = await oidc_client.post("/collections/bulkg/items/bulk", headers=editor, json=fc)
-    assert ok.status_code == 200
-    assert ok.json()["summary"]["accepted"] == 2
-
-    viewer = bearer(make_token(sub="kc-v", email="vw@x.org"))
-    assert (
-        await oidc_client.post("/collections/bulkg/items/bulk", headers=viewer, json=fc)
-    ).status_code == 403

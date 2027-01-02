@@ -22,9 +22,8 @@ async def test_concurrent_identical_posts_converge_to_one_geoid(client, session,
 
     Exercises the arbiter CTE (registry ON CONFLICT DO NOTHING + incumbent-lookup)
     race: one arbiter insert wins and writes the place row; the rest see the
-    conflict swallowed and return that winner's geoid. Since the mint is
-    idempotent every caller gets the same 201 body — a stronger identity assertion
-    than the old one-201-plus-losers split. The invariant is one place row total.
+    conflict swallowed and return that winner's geoid. Every caller gets the same
+    201 body, and the invariant is one place row total.
     """
     k = 16
     responses = await asyncio.gather(
@@ -185,9 +184,7 @@ async def test_resolve_incumbent_returns_committed_collection(client, session, u
 
     Covers ``_resolve_incumbent``'s success path deterministically (no race): mint
     a place via the API (committed), then call the helper directly — it must return
-    the incumbent's collection slug from the now-visible registry row. The
-    concurrent path only reaches this helper when the in-statement LEFT JOIN
-    missed; without it that window would raise spurious 500s from the drift guard.
+    the incumbent's collection slug from the now-visible registry row.
     """
     assert (await client.post("/collections/public/items", json=unit_square_ccw)).status_code == 201
 

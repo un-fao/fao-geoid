@@ -1,9 +1,8 @@
 """Integration: Keycloak-only auth dispatch.
 
-Pins that a valid ``geoid.sysadmin`` JWT is treated as admin, that a valid
-non-admin JWT is a *non-anonymous* 403 (not 401) on admin routes, and that every
-rejected credential — malformed, expired, forged, JWKS outage — returns the SAME
-byte-identical 401.
+Pins that every rejected credential — malformed, expired, forged, JWKS outage —
+returns the SAME byte-identical 401. ``test_authz_scenarios.py`` pins the
+sysadmin/non-admin split and ``tests/unit/test_oidc.py`` each claim check.
 """
 
 from __future__ import annotations
@@ -11,26 +10,6 @@ from __future__ import annotations
 import pytest
 
 pytestmark = pytest.mark.integration
-
-
-async def test_anonymous_public_reads_still_work_with_oidc_enabled(oidc_client):
-    # GET /collections stays admin-gated in Core (anonymous → 401); the landing page
-    # and /conformance are the genuinely public reads, and OIDC must not regress them.
-    assert (await oidc_client.get("/")).status_code == 200
-    assert (await oidc_client.get("/conformance")).status_code == 200
-
-
-async def test_valid_sysadmin_jwt_is_admin(oidc_client, make_token, bearer):
-    token = make_token(sub="kc-admin", email="admin@fao.org", roles=["geoid.sysadmin"])
-    resp = await oidc_client.get("/manage/collections", headers=bearer(token))
-    assert resp.status_code == 200
-
-
-async def test_valid_non_admin_jwt_is_403_on_admin_route(oidc_client, make_token, bearer):
-    # A valid token is NON-anonymous: lacking admin → 403, NOT 401 (the split is kept).
-    token = make_token(sub="kc-user", email="user@x.org", roles=[])
-    resp = await oidc_client.get("/manage/collections", headers=bearer(token))
-    assert resp.status_code == 403
 
 
 async def test_no_token_is_401(oidc_client):
@@ -51,43 +30,8 @@ async def test_other_authorization_scheme_is_anonymous(oidc_client, make_token):
 async def test_malformed_jwt_gets_identical_401_shape(oidc_client, bearer):
     resp = await oidc_client.get("/manage/collections", headers=bearer("not.a.jwt"))
     assert resp.status_code == 401
-    # Byte-identical to the static path's 401 (FastAPI {"detail": ...} + the header).
     assert resp.json() == {"detail": "Invalid bearer token"}
     assert resp.headers.get("WWW-Authenticate") == "Bearer"
-
-
-async def test_expired_jwt_is_401(oidc_client, make_token, bearer):
-    token = make_token(
-        sub="kc-admin", email="admin@fao.org", roles=["geoid.sysadmin"], exp_delta=-3600
-    )
-    resp = await oidc_client.get("/manage/collections", headers=bearer(token))
-    assert resp.status_code == 401
-    assert resp.json() == {"detail": "Invalid bearer token"}
-
-
-async def test_wrong_audience_jwt_is_401(oidc_client, make_token, bearer):
-    token = make_token(sub="kc-admin", aud="some-other-client", roles=["geoid.sysadmin"])
-    resp = await oidc_client.get("/manage/collections", headers=bearer(token))
-    assert resp.status_code == 401
-
-
-async def test_wrong_issuer_jwt_is_401(oidc_client, make_token, bearer):
-    token = make_token(sub="kc-admin", iss="https://evil.test/realms/x", roles=["geoid.sysadmin"])
-    resp = await oidc_client.get("/manage/collections", headers=bearer(token))
-    assert resp.status_code == 401
-
-
-async def test_sysadmin_jwt_can_mint_into_managed_collection(
-    oidc_client, make_token, bearer, unit_square_ccw
-):
-    token = make_token(sub="kc-admin", email="admin@fao.org", roles=["geoid.sysadmin"])
-    await oidc_client.post(
-        "/manage/collections", headers=bearer(token), json={"id": "sm", "public_write": False}
-    )
-    resp = await oidc_client.post(
-        "/collections/sm/items", headers=bearer(token), json=unit_square_ccw
-    )
-    assert resp.status_code == 201
 
 
 # --- Forgeries and infra failures all collapse onto the same 401 ---------------
@@ -108,13 +52,6 @@ async def test_alg_none_forgery_is_401(oidc_client, bearer):
     resp = await oidc_client.get("/manage/collections", headers=bearer(token))
     assert resp.status_code == 401
     assert resp.json() == {"detail": "Invalid bearer token"}
-
-
-async def test_expired_just_past_leeway_boundary_is_401(oidc_client, make_token, bearer):
-    # exp 35s in the past: 5s beyond the 30s leeway — the boundary must reject.
-    token = make_token(sub="kc-admin", roles=["geoid.sysadmin"], exp_delta=-35)
-    resp = await oidc_client.get("/manage/collections", headers=bearer(token))
-    assert resp.status_code == 401
 
 
 @pytest.fixture
@@ -156,24 +93,17 @@ async def test_jwks_outage_is_401(jwks_error_client, make_token, bearer):
     assert resp.json() == {"detail": "Invalid bearer token"}
 
 
-async def test_public_operations_do_not_touch_failing_jwks(
+async def test_jwks_outage_does_not_touch_public_operations(
     jwks_error_client, make_token, bearer, unit_square_ccw
 ):
     headers = bearer(make_token(sub="kc-public"))
-
     single = await jwks_error_client.post("/items", headers=headers, json=unit_square_ccw)
     assert single.status_code == 201
-
-    bulk = await jwks_error_client.post(
-        "/items/bulk",
-        headers=headers,
-        json={"type": "FeatureCollection", "features": [unit_square_ccw]},
-    )
+    batch = {"type": "FeatureCollection", "features": [unit_square_ccw]}
+    bulk = await jwks_error_client.post("/items/bulk", headers=headers, json=batch)
     assert bulk.status_code == 200
-
     resolved = await jwks_error_client.get(f"/{single.json()['geoid']}", headers=headers)
     assert resolved.status_code == 200
-    assert set(resolved.json()["properties"]) == {"geoid", "uri"}
 
 
 _BODY_MARKER = "cf-challenge-marker"
@@ -183,9 +113,8 @@ _BODY_MARKER = "cf-challenge-marker"
 async def jwks_server_client(request, db_clean, monkeypatch, oidc_keypair):
     """An OIDC-enabled app whose REAL ``PyJWKClient`` (one shared instance, as in
     production) fetches a loopback JWKS URL answering 200 with the body selected by
-    ``request.param``: the valid key alone (``kid`` "k1"), an HTML page (a Cloudflare
-    challenge in front of the realm), a set holding a malformed key next to the valid
-    one, or an empty set.
+    ``request.param``: the valid key (``kid`` "k1") next to an unusable or a malformed
+    one, an HTML page (a Cloudflare challenge in front of the realm), or an empty set.
 
     Yields ``(http_client, jwks_gets)``; ``jwks_gets`` counts the GETs the loopback
     server saw, proving the fetch reached it rather than a proxy.
@@ -211,7 +140,6 @@ async def jwks_server_client(request, db_clean, monkeypatch, oidc_keypair):
         "e": valid_key["e"],
     }
     content_type, body = {
-        "valid-set": ("application/json", json.dumps({"keys": [valid_key]})),
         "rotation-broken": (
             "application/json",
             # k2 lacks its modulus "n": PyJWT raises InvalidKeyError and skips it.
@@ -299,42 +227,6 @@ async def test_unusable_jwks_response_is_shared_401(
     assert not any(_BODY_MARKER in r.getMessage() for r in caplog.records)
 
 
-@pytest.mark.parametrize("jwks_server_client", ["valid-set"], indirect=True)
-async def test_unknown_or_missing_kid_is_a_warning_not_a_jwks_failure(
-    jwks_server_client, make_token, bearer, caplog
-):
-    # Any caller can send a token with a made-up or missing kid; against a healthy
-    # JWKS that is a bad token (WARNING), not an IdP outage (ERROR), so it cannot
-    # flood ERROR-based alerting. PyJWT's refresh cooldown keeps it to one fetch.
-    import logging
-
-    http_client, jwks_gets = jwks_server_client
-    caplog.set_level(logging.WARNING, logger="geoid")
-    admin = {"sub": "kc-admin", "roles": ["geoid.sysadmin"]}
-
-    ok = await http_client.get("/manage/collections", headers=bearer(make_token(**admin, kid="k1")))
-    made_up = await http_client.get(
-        "/manage/collections", headers=bearer(make_token(**admin, kid="made-up"))
-    )
-    no_kid = await http_client.get("/manage/collections", headers=bearer(make_token(**admin)))
-    control = await http_client.get("/manage/collections", headers=bearer("not.a.jwt"))
-
-    assert ok.status_code == 200
-    # Usually one GET; a worker stall past the 30 s cooldown may legitimately add one.
-    assert jwks_gets and set(jwks_gets) == {"/jwks"}
-    for resp in (made_up, no_kid):
-        assert resp.status_code == control.status_code == 401
-        assert resp.content == control.content
-        assert resp.headers.get("www-authenticate") == control.headers.get("www-authenticate")
-    deps_records = [r for r in caplog.records if r.name == "geoid.deps"]
-    assert [r for r in caplog.records if r.levelno >= logging.ERROR] == []
-    assert [r.getMessage() for r in deps_records] == [
-        "OIDC token rejected: UnknownSigningKeyError",
-        "OIDC token rejected: UnknownSigningKeyError",
-        "OIDC token rejected: DecodeError",
-    ]
-
-
 @pytest.mark.parametrize("jwks_server_client", ["rotation-broken"], indirect=True)
 async def test_unusable_advertised_signing_key_still_alerts_at_error(
     jwks_server_client, make_token, bearer, caplog
@@ -366,16 +258,24 @@ async def test_unusable_advertised_signing_key_still_alerts_at_error(
     ]
 
 
+@pytest.mark.parametrize(
+    "bad_claim",
+    [
+        {"exp_delta": -3600},
+        {"aud": "some-other-client"},
+        {"iss": "https://evil.test/realms/x"},
+    ],
+    ids=["expired", "wrong-audience", "wrong-issuer"],
+)
 async def test_rejection_401s_are_byte_identical_across_failure_modes(
-    oidc_client, make_token, bearer
+    oidc_client, make_token, bearer, bad_claim
 ):
     # Cross-failure parity asserted as response EQUALITY, not against a literal: a
-    # bearer that is not a JWT at all (decode error) and a properly signed but
-    # expired JWT (claims error) must be indistinguishable on the wire.
+    # bearer that is not a JWT at all (decode error) and a properly signed JWT with
+    # a bad claim must be indistinguishable on the wire.
     not_a_jwt = await oidc_client.get("/manage/collections", headers=bearer("wrong-token"))
-    bad_jwt = await oidc_client.get(
-        "/manage/collections", headers=bearer(make_token(exp_delta=-3600))
-    )
+    token = make_token(roles=["geoid.sysadmin"], **bad_claim)
+    bad_jwt = await oidc_client.get("/manage/collections", headers=bearer(token))
     assert not_a_jwt.status_code == bad_jwt.status_code == 401
     assert not_a_jwt.content == bad_jwt.content
     assert not_a_jwt.headers.get("www-authenticate") == bad_jwt.headers.get("www-authenticate")

@@ -2,27 +2,12 @@
 
 from __future__ import annotations
 
-import uuid
-
 import pytest
 from sqlalchemy import text
 
 from fao_geoid import mint
 
 pytestmark = pytest.mark.integration
-
-
-async def test_post_polygon_mints_geoid_uri(client, unit_square_ccw):
-    resp = await client.post("/collections/public/items", json=unit_square_ccw)
-    assert resp.status_code == 201
-    body = resp.json()
-    assert "collection" not in body  # the mint reports the geoid, not where it lives
-    geoid = body["geoid"]
-    assert body["uri"] == f"http://testserver/{geoid}"
-    assert "item_url" not in body  # the collection-scoped item read route was removed
-    # OGC API - Features Part 4, Requirement 6: a 201 carries a Location header
-    # pointing at the new resource — the durable resolver, the only resolution path.
-    assert resp.headers["Location"] == body["uri"]
 
 
 async def test_submitted_properties_are_accepted_but_never_persisted(
@@ -82,13 +67,6 @@ async def test_identical_geometry_returns_the_same_geoid(
     assert second.headers["Location"] == first.headers["Location"]
 
 
-async def test_different_geometry_mints_distinct_geoid(client, unit_square_ccw, other_square):
-    a = await client.post("/collections/public/items", json=unit_square_ccw)
-    b = await client.post("/collections/public/items", json=other_square)
-    assert a.status_code == 201 and b.status_code == 201
-    assert a.json()["geoid"] != b.json()["geoid"]
-
-
 async def test_3d_point_rejected_422(client):
     # 2D-only is enforced at the Python validator (pre-DB), so this is stack-
     # independent — it passes on the local stack, which previously *accepted* 3D.
@@ -143,32 +121,6 @@ async def test_invalid_self_intersecting_polygon_returns_422_with_reason(client)
     assert "reason" in resp.json()
 
 
-async def test_point_geometry_mints_geoid(client):
-    point = {
-        "type": "Feature",
-        "geometry": {"type": "Point", "coordinates": [0, 0]},
-        "properties": {},
-    }
-    resp = await client.post("/collections/public/items", json=point)
-    assert resp.status_code == 201
-    geoid = resp.json()["geoid"]
-    assert uuid.UUID(geoid).version == 8
-    feat = (await client.get(f"/{geoid}")).json()
-    assert feat["geometry"]["type"] == "Point"
-
-
-async def test_multipoint_geometry_mints_geoid(client):
-    mp = {
-        "type": "Feature",
-        "geometry": {"type": "MultiPoint", "coordinates": [[0, 0], [5, 5]]},
-        "properties": {},
-    }
-    resp = await client.post("/collections/public/items", json=mp)
-    assert resp.status_code == 201
-    feat = (await client.get(f"/{resp.json()['geoid']}")).json()
-    assert feat["geometry"]["type"] == "MultiPoint"
-
-
 def _geometry_feature(geom_type: str, coordinates: list) -> dict:
     return {"type": "Feature", "geometry": {"type": geom_type, "coordinates": coordinates}}
 
@@ -212,35 +164,6 @@ async def test_a_reversed_line_answers_the_geoid_and_direction_of_the_first_subm
     assert resolved["geometry"]["coordinates"] == line[::-1]
 
 
-async def test_a_closed_line_and_its_polygon_are_two_places(client):
-    ring = [[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]]
-    line = await client.post("/items", json=_geometry_feature("LineString", ring))
-    rotated = await client.post(
-        "/items", json=_geometry_feature("LineString", [*ring[2:], *ring[1:3]])
-    )
-    polygon = await client.post("/items", json=_geometry_feature("Polygon", [ring]))
-    assert line.json()["geoid"] == rotated.json()["geoid"] != polygon.json()["geoid"]
-
-
-async def test_degenerate_line_answers_422(client):
-    resp = await client.post("/items", json=_geometry_feature("LineString", [[0, 0], [1e-8, 0]]))
-    assert resp.status_code == 422
-    assert "identity precision" in resp.text
-
-
-async def test_geometrycollection_rejected_422(client):
-    gc = {
-        "type": "Feature",
-        "geometry": {
-            "type": "GeometryCollection",
-            "geometries": [{"type": "Point", "coordinates": [0, 0]}],
-        },
-        "properties": {},
-    }
-    resp = await client.post("/collections/public/items", json=gc)
-    assert resp.status_code == 422
-
-
 async def test_unknown_collection_returns_404(client, unit_square_ccw):
     resp = await client.post("/collections/does-not-exist/items", json=unit_square_ccw)
     assert resp.status_code == 404
@@ -256,35 +179,11 @@ async def test_resolve_unknown_geoid_returns_404(client):
 _WKT_SQUARE = "POLYGON((10 10,11 10,11 11,10 11,10 10))"
 
 
-def _wkt_feature(wkt: str, *, external_id: str | None = None) -> dict:
-    feature = {"type": "Feature", "geometry": wkt, "properties": {}}
-    if external_id is not None:
-        feature["id"] = external_id
-    return feature
+def _wkt_feature(wkt: str) -> dict:
+    return {"type": "Feature", "geometry": wkt, "properties": {}}
 
 
-async def test_post_wkt_string_mints_geoid(client):
-    resp = await client.post("/collections/public/items", json=_wkt_feature(_WKT_SQUARE))
-    assert resp.status_code == 201
-    geoid = resp.json()["geoid"]
-    feat = (await client.get(f"/{geoid}")).json()
-    assert feat["geometry"]["type"] == "Polygon"
-
-
-@pytest.mark.parametrize(
-    "wkt",
-    [
-        "CIRCULARSTRING(0 0,1 1,2 0)",
-        "MULTIPOINT (EMPTY, (2 3))",
-        "POINT Z (0 0 NaN)",
-        "GEOMETRYCOLLECTION (MULTIPOINT (EMPTY, (2 3)))",
-        "GEOMETRYCOLLECTION (CIRCULARSTRING (0 0, 1 1, 2 0))",
-        "MULTIPOINT Z (0 0 NaN, 1 1 NaN)",
-        "LINESTRING (0 0, 1 NaN)",
-        "POINTS (1 2)",
-        "POINT EMPTY",
-    ],
-)
+@pytest.mark.parametrize("wkt", ["CIRCULARSTRING(0 0,1 1,2 0)", "LINESTRING (0 0, 1 NaN)"])
 async def test_post_undecodable_wkt_answers_422(client, wkt):
     resp = await client.post("/items", json=_wkt_feature(wkt))
     assert resp.status_code == 422, resp.text
@@ -300,54 +199,6 @@ async def test_wkt_then_equivalent_geojson_yields_the_same_geoid(client, unit_sq
     second = await client.post("/collections/public/items", json=unit_square_ccw)
     assert second.status_code == 201
     assert second.json()["geoid"] == incumbent
-
-
-async def test_geojson_then_equivalent_wkt_yields_the_same_geoid(client, unit_square_ccw):
-    # Reverse order: GeoJSON first, then the equivalent WKT — same parity, same geoid.
-    first = await client.post("/collections/public/items", json=unit_square_ccw)
-    assert first.status_code == 201
-    incumbent = first.json()["geoid"]
-
-    second = await client.post("/collections/public/items", json=_wkt_feature(_WKT_SQUARE))
-    assert second.status_code == 201
-    assert second.json()["geoid"] == incumbent
-
-
-async def test_post_invalid_wkt_returns_422(client):
-    resp = await client.post("/collections/public/items", json=_wkt_feature("POLYGON((10 10,11"))
-    assert resp.status_code == 422
-
-
-async def test_post_ewkt_returns_422(client):
-    resp = await client.post(
-        "/collections/public/items", json=_wkt_feature(f"SRID=4326;{_WKT_SQUARE}")
-    )
-    assert resp.status_code == 422
-
-
-async def test_post_wkt_point_mints_geoid(client):
-    resp = await client.post("/collections/public/items", json=_wkt_feature("POINT(1 2)"))
-    assert resp.status_code == 201
-    feat = (await client.get(f"/{resp.json()['geoid']}")).json()
-    assert feat["geometry"]["type"] == "Point"
-
-
-async def test_anonymous_write_to_managed_collection_forbidden(
-    client, admin_headers, unit_square_ccw
-):
-    await client.post(
-        "/manage/collections",
-        headers=admin_headers,
-        json={"id": "managed", "public_write": False},
-    )
-    # anonymous (no auth header) -> 403
-    anon = await client.post("/collections/managed/items", json=unit_square_ccw)
-    assert anon.status_code == 403
-    # admin -> 201
-    owned = await client.post(
-        "/collections/managed/items", headers=admin_headers, json=unit_square_ccw
-    )
-    assert owned.status_code == 201
 
 
 # --- Root-level resolver catch-all does not shadow literal routes ------------

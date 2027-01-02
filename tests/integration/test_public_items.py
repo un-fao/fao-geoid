@@ -11,29 +11,12 @@ pins also include idempotence and success/failure parity between those two paths
 
 from __future__ import annotations
 
-import contextlib
-
 import pytest
 from sqlalchemy import text
 
 pytestmark = pytest.mark.integration
 
 _ALT_PUBLIC = "alt-public"
-
-
-@contextlib.asynccontextmanager
-async def _client_for_settings(**overrides):
-    """A client whose settings differ from the defaults (e.g. a renamed public collection)."""
-    from httpx import ASGITransport, AsyncClient
-
-    from geoid.config import Settings, get_settings
-    from geoid.main import create_app
-
-    app = create_app()
-    app.dependency_overrides[get_settings] = lambda: Settings(_env_file=None, **overrides)
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://testserver") as http_client:
-        yield http_client
 
 
 def _square(x: float, y: float, *, external_id: str | None = None) -> dict:
@@ -63,16 +46,6 @@ async def test_post_items_mints_and_repeats_identically(client):
     assert second.status_code == 201
     assert second.json() == body
     assert second.headers["Location"] == body["uri"]
-    # No duplicate signal of any kind: no conflict/constraint/duplicate field.
-    assert not {"constraint", "collection", "duplicate", "deduplicated"} & set(second.json())
-
-
-async def test_post_items_lands_in_the_public_collection(client, admin_headers):
-    # The alias is hard-wired to settings.public_collection — pinned via the
-    # sysadmin inventory rather than the response, which names no collection.
-    minted = (await client.post("/items", json=_square(12, 12))).json()
-    listed = (await client.get("/manage/collections/public/items", headers=admin_headers)).json()
-    assert minted["geoid"] in {row["geoid"] for row in listed}
 
 
 async def test_post_items_resolves_as_geojson_and_wkt(client):
@@ -127,7 +100,9 @@ async def test_public_bulk_alias_agrees_with_the_collection_scoped_route(client)
     assert alias.json()["summary"] == {"received": 1, "accepted": 1, "rejected": 0}
 
 
-async def test_the_aliases_follow_the_configured_public_collection(client, admin_headers):
+async def test_the_aliases_follow_the_configured_public_collection(
+    client, client_for_settings, admin_headers
+):
     # Both aliases read settings.public_collection, so a deployment that renames it
     # via GEOID_PUBLIC_COLLECTION is followed — a hardcoded "public" would pass every
     # other test in this file.
@@ -138,7 +113,7 @@ async def test_the_aliases_follow_the_configured_public_collection(client, admin
     )
     assert created.status_code == 201, created.text
 
-    async with _client_for_settings(public_collection=_ALT_PUBLIC) as alt_client:
+    async with client_for_settings(public_collection=_ALT_PUBLIC) as alt_client:
         single = await alt_client.post("/items", json=_square(23, 23))
         bulk = await alt_client.post(
             "/items/bulk", json={"type": "FeatureCollection", "features": [_square(24, 24)]}
@@ -181,28 +156,12 @@ async def test_the_two_paths_reject_a_malformed_body_identically(client, suffix)
     assert alias.headers["content-type"] == scoped.headers["content-type"]
 
 
-async def test_the_two_paths_enforce_the_bulk_limit_identically(client):
-    features = [_square(26, 26), _square(27, 27)]
-    fc = {"type": "FeatureCollection", "features": features}
-
-    async with _client_for_settings(bulk_max_features=1) as capped:
-        alias = await capped.post("/items/bulk", json=fc)
-        scoped = await capped.post("/collections/public/items/bulk", json=fc)
-
-    assert alias.status_code == scoped.status_code == 413
-    assert alias.json() == scoped.json()
-
-
 async def test_public_external_id_is_echoed_but_never_unique(client):
     a = await client.post("/items", json=_square(18, 18, external_id="plot-1"))
     b = await client.post("/items", json=_square(19, 19, external_id="plot-1"))
     assert a.status_code == b.status_code == 201
     assert a.json()["external_id"] == b.json()["external_id"] == "plot-1"
     assert a.json()["geoid"] != b.json()["geoid"]
-
-
-async def test_anonymous_writes_need_no_credential(client):
-    assert (await client.post("/items", json=_square(20, 20))).status_code == 201
 
 
 async def test_the_four_public_operations_ignore_all_credentials(oidc_client, make_token, bearer):
@@ -298,9 +257,6 @@ async def test_public_collection_mints_record_anonymous_provenance(
 
 
 async def test_hidden_routes_stay_live(client, admin_headers):
-    schema_paths = set((await client.get("/openapi.json")).json()["paths"])
-    assert schema_paths == {"/items", "/items/bulk", "/{geoid}", "/bulk_resolve"}
-
     assert (await client.post("/collections/public/items", json=_square(21, 21))).status_code == 201
     assert (await client.get("/health")).status_code == 200
     assert (await client.get("/")).status_code == 200

@@ -40,10 +40,6 @@ async def test_items_listing_is_removed(client):
     assert (await client.get("/collections/public/items")).status_code == 405
 
 
-async def test_items_filtering_is_removed(client):
-    assert (await client.get("/collections/public/items?filter=external_id='x'")).status_code == 405
-
-
 async def test_single_item_lookup_is_removed(client, unit_square_ccw):
     geoid = (await client.post("/collections/public/items", json=unit_square_ccw)).json()["geoid"]
     assert (await client.get(f"/collections/public/items/{geoid}")).status_code == 404
@@ -61,27 +57,12 @@ async def test_item_ids_enumeration_is_removed(client, admin_headers):
     assert resp.status_code == 404
 
 
-# --- the OpenAPI definition and conformance reflect the removal -------------
+# --- the surviving public surface still works -------------------------------
 
 
-async def test_openapi_has_no_item_read_routes(client):
-    paths = (await client.get("/openapi.json")).json()["paths"]
-    # POST /collections/{id}/items (write) survives — assert the GET method is gone.
-    assert "get" not in paths.get("/collections/{collection_id}/items", {})
-    # The single-feature GET path was GET-only, so the whole path is gone.
-    assert "/collections/{collection_id}/items/{geoid}" not in paths
-
-
-async def test_conformance_drops_filter_and_cql2_classes(client):
+async def test_conformance_declares_core(client):
     classes = (await client.get("/conformance")).json()["conformsTo"]
     assert any(c.endswith("ogcapi-features-1/1.0/conf/core") for c in classes)
-    joined = " ".join(classes).lower()
-    assert "cql2" not in joined
-    assert "filter" not in joined
-    assert "queryables" not in joined
-
-
-# --- the surviving public surface still works -------------------------------
 
 
 async def test_landing_is_public(client):

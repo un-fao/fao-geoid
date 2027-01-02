@@ -16,10 +16,9 @@ The rules this file pins (client meeting 2026-07-07 + rulings 2026-07-09, round 
   existence mask anywhere). The public geoid resolver is authentication-invariant
   and always masked; the hidden external-id resolver remains full only for
   members/creator/sysadmin. 404 is reserved for a genuinely unknown id.
-- ``/me/geoids`` is authenticated and own-only.
 - ``/manage`` + ``GET /collections[/{id}]`` are sysadmin-only (401 anonymous,
   403 for everyone else — a collection's own owner included).
-- Grants: only sysadmin grants the owner role; landing + conformance stay public.
+- Grants: only the collection's owner and sysadmin may create them (401 anonymous).
 """
 
 from __future__ import annotations
@@ -30,11 +29,13 @@ import pytest
 
 from geoid.repositories import place_repo
 
-pytestmark = pytest.mark.integration
+from .feature_builders import square as _square
+from .grant_helpers import ADMIN
+from .grant_helpers import create as _create
+from .grant_helpers import grant as _grant
+from .grant_helpers import mint as _mint
 
-# Module helpers close over ADMIN; the autouse fixture repopulates it per test
-# with a fresh sysadmin JWT.
-ADMIN: dict[str, str] = {}
+pytestmark = pytest.mark.integration
 
 CONFIGS = {
     "publicish": {"public_read": True, "public_write": True},
@@ -74,45 +75,12 @@ def personas(make_token, bearer):
     return headers
 
 
-def _square(x: float, y: float, *, external_id: str | None = None) -> dict:
-    feature = {
-        "type": "Feature",
-        "geometry": {
-            "type": "Polygon",
-            "coordinates": [[[x, y], [x + 1, y], [x + 1, y + 1], [x, y + 1], [x, y]]],
-        },
-        "properties": {},
-    }
-    if external_id is not None:
-        feature["id"] = external_id
-    return feature
-
-
-async def _create(client, slug: str, **over) -> None:
-    body = {"id": slug, "public_write": False, **over}
-    resp = await client.post("/manage/collections", headers=ADMIN, json=body)
-    assert resp.status_code == 201, resp.text
-
-
-async def _grant(client, slug: str, email: str, role: str) -> None:
-    resp = await client.post(
-        f"/collections/{slug}/grants", headers=ADMIN, json={"email": email, "role": role}
-    )
-    assert resp.status_code == 201, resp.text
-
-
-async def _mint(client, slug: str, feature: dict, headers: dict | None = None) -> dict:
-    resp = await client.post(f"/collections/{slug}/items", headers=headers or ADMIN, json=feature)
-    assert resp.status_code == 201, resp.text
-    return resp.json()
-
-
 async def _setup_collection(client, slug: str, cfg: dict, personas: dict) -> dict:
     """Create the collection, grant the ladder, and seed the creator's mint.
 
     The creator mints via a TEMPORARY editor grant that is revoked immediately —
     at assert time their only link to the feature is provenance ``created_by``.
-    Returns the seed mint body ({geoid, uri, collection, external_id}).
+    Returns the seed mint body ({geoid, uri, external_id}).
     """
     await _create(client, slug, **cfg)
     for role in GRANTEES:
@@ -175,6 +143,10 @@ async def test_bulk_matrix(oidc_client, personas, config, monkeypatch):
         assert resp.status_code == expected, f"{persona} on {config}: {resp.text}"
         # A refused batch is refused before its first insert, not rolled back after it.
         assert insert_place.await_count == (1 if allowed else 0), f"{persona} on {config}"
+        if allowed:
+            assert resp.json()["summary"] == {"received": 1, "accepted": 1, "rejected": 0}
+        else:
+            assert resp.json()["collection"] == slug
 
 
 # --- repeat mints answer identically for every persona ------------------------------
@@ -229,7 +201,7 @@ async def test_external_id_matrix(oidc_client, personas, config):
     for persona, headers in personas.items():
         # Existence is never masked (mirrors GET /{geoid}); only the body is
         # caller-aware. The creator's full body rides created_by == sub alone,
-        # on EVERY config — the old private-collection 404 is gone.
+        # on EVERY config.
         resp = await oidc_client.get(url, headers=headers)
         assert resp.status_code == 200, f"{persona} on {config}: {resp.text}"
         feature = resp.json()
@@ -239,21 +211,7 @@ async def test_external_id_matrix(oidc_client, personas, config):
             _assert_masked(feature)
         unknown = await oidc_client.get(f"/collections/{slug}/external/nope", headers=headers)
         assert unknown.status_code == 404, f"{persona} on {config}: {unknown.text}"
-
-
-# --- /me/geoids: authenticated, own-only --------------------------------------------
-
-
-async def test_me_geoids_is_authenticated_and_own_only(oidc_client, personas):
-    seed = await _setup_collection(oidc_client, "mine", CONFIGS["publicish"], personas)
-
-    assert (await oidc_client.get("/me/geoids")).status_code == 401
-
-    creators = (await oidc_client.get("/me/geoids", headers=personas["creator"])).json()
-    assert [r["geoid"] for r in creators] == [seed["geoid"]]
-
-    strangers = (await oidc_client.get("/me/geoids", headers=personas["stranger"])).json()
-    assert strangers == []
+        assert unknown.json()["message"] == f"place not found: {slug}/nope"
 
 
 # --- admin-only surfaces: /manage + collection listing/describe ---------------------
@@ -286,7 +244,7 @@ async def test_admin_surfaces_are_sysadmin_only(oidc_client, personas):
     ).status_code == 201
 
 
-# --- grants: manage rights + the sysadmin-only owner role ---------------------------
+# --- grants: who may create them ----------------------------------------------------
 
 
 async def test_grant_rules(oidc_client, personas):
@@ -299,27 +257,8 @@ async def test_grant_rules(oidc_client, personas):
         resp = await oidc_client.post(url, headers=personas[persona], json=body)
         assert resp.status_code == 403, persona
 
-    # The owner staffs editors/viewers but cannot mint peer owners; sysadmin can.
-    assert (await oidc_client.post(url, headers=personas["owner"], json=body)).status_code == 201
-    owner_body = {"email": "peer@x.org", "role": "owner"}
-    assert (
-        await oidc_client.post(url, headers=personas["owner"], json=owner_body)
-    ).status_code == 403
-    assert (await oidc_client.post(url, headers=ADMIN, json=owner_body)).status_code == 201
 
-    # Last-owner guard: with two owners the demotion passes; the last one is 409.
-    demote_peer = {"email": "peer@x.org", "role": "editor"}
-    assert (await oidc_client.post(url, headers=ADMIN, json=demote_peer)).status_code == 201
-    demote_last = {"email": "owner@x.org", "role": "editor"}
-    assert (await oidc_client.post(url, headers=ADMIN, json=demote_last)).status_code == 409
-
-
-# --- public surfaces + auth singletons ----------------------------------------------
-
-
-async def test_landing_and_conformance_stay_public(oidc_client):
-    assert (await oidc_client.get("/")).status_code == 200
-    assert (await oidc_client.get("/conformance")).status_code == 200
+# --- malformed credentials ----------------------------------------------------------
 
 
 async def test_malformed_bearer_is_ignored_publicly_but_401s_on_hidden_resolver(
@@ -333,13 +272,3 @@ async def test_malformed_bearer_is_ignored_publicly_but_401s_on_hidden_resolver(
     assert (
         await oidc_client.get("/collections/mb/external/seed-mb", headers=garbage)
     ).status_code == 401
-
-
-async def test_wkt_on_a_masked_read_is_the_bare_geometry(oidc_client, personas):
-    # The masked body still carries the geometry, so the WKT rendering of a
-    # non-member read works and leaks nothing beyond it.
-    seed = await _setup_collection(oidc_client, "wkt", CONFIGS["vault"], personas)
-    resp = await oidc_client.get(f"/{seed['geoid']}?f=wkt")
-    assert resp.status_code == 200
-    assert resp.headers["content-type"].startswith("text/plain")
-    assert resp.text.startswith("POLYGON")

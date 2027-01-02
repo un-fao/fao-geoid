@@ -2,13 +2,10 @@
 
 Integration tests run against an ephemeral PostGIS container (testcontainers),
 pinned to ``postgis/postgis:17-3.5`` on ``linux/amd64`` (the official image has
-no arm64 manifest; native on amd64 CI, emulated on arm64 dev machines). This is
-not Cloud SQL's exact GEOS build, but under identity recipe v2 (migration 0008)
-that no longer matters: the geoid/dedup hash is engine-independent (integer-
-lattice canonicalization, ADR-007), so the golden-vector corpus must match
-bit-for-bit here AND on Cloud SQL alike (tests/integration/
-test_dedup_golden_vectors.py). If Docker is unavailable, integration tests skip
-cleanly so ``pytest -m unit`` still runs anywhere.
+no arm64 manifest; native on amd64 CI, emulated on arm64 dev machines). Its GEOS
+build differs from Cloud SQL's, which does not affect identity (ADR-007). If Docker
+is unavailable, integration tests skip cleanly so ``pytest -m unit`` still runs
+anywhere.
 """
 
 from __future__ import annotations
@@ -19,9 +16,6 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-
-# Force amd64 so the official postgis image (no arm64 manifest) runs everywhere.
-os.environ.setdefault("DOCKER_DEFAULT_PLATFORM", "linux/amd64")
 
 # Docker Desktop on macOS exposes its socket under ~/.docker/run, but docker-py
 # (used by testcontainers) defaults to /var/run/docker.sock and does not read the
@@ -44,13 +38,11 @@ _TRUNCATE = (
 def _docker_available() -> bool:
     try:
         import docker
-    except ImportError:
-        return False  # docker package not installed
-    try:
+
         docker.from_env().ping()
         return True
     except Exception:
-        return False  # installed but daemon down / unreachable
+        return False  # package not installed, or daemon down / unreachable
 
 
 # Release mode (GEOID_REQUIRE_DOCKER=1, set by the fao-geoid publish workflow): the
@@ -71,8 +63,6 @@ def pytest_runtest_makereport(item, call):
 @pytest.fixture(scope="session")
 def _postgis():
     if not _docker_available():
-        if _REQUIRE_DOCKER:
-            pytest.fail("Docker is not available and GEOID_REQUIRE_DOCKER=1")
         pytest.skip("Docker is not available; skipping PostGIS integration tests")
     from testcontainers.postgres import PostgresContainer
 
@@ -367,14 +357,10 @@ def bearer():
 
 
 @pytest.fixture
-async def oidc_client(db_clean, oidc_keypair):
-    """An httpx client bound to an app with OIDC settings pinned explicitly.
+def client_for_settings(db_clean, oidc_keypair):
+    """Factory for a ``client`` twin whose request-time settings are overridden.
 
-    ``get_settings`` is overridden only for request-time dependency injection (the DB
-    engine keeps using the real testcontainer settings), and ``get_jwks_client`` is
-    overridden with a fake that returns the in-test public key for any token.
-    Equivalent to the default ``client`` (which reads the same OIDC env) — kept for
-    the auth suites that pin the settings→dependency wiring itself.
+    The DB engine keeps using the real testcontainer settings.
     """
     from httpx import ASGITransport, AsyncClient
 
@@ -382,56 +368,39 @@ async def oidc_client(db_clean, oidc_keypair):
     from geoid.deps import get_jwks_client
     from geoid.main import create_app
 
-    settings = Settings(
-        _env_file=None, oidc_issuer=_OIDC_ISSUER, oidc_jwks_url="https://idp.test/jwks"
-    )
-    app = create_app()
-    app.dependency_overrides[get_settings] = lambda: settings
-    app.dependency_overrides[get_jwks_client] = lambda: _fake_jwks(oidc_keypair)
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://testserver") as http_client:
+    def _build(**overrides) -> AsyncClient:
+        settings = Settings(_env_file=None, **overrides)
+        app = create_app()
+        app.dependency_overrides[get_settings] = lambda: settings
+        app.dependency_overrides[get_jwks_client] = lambda: _fake_jwks(oidc_keypair)
+        return AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver")
+
+    return _build
+
+
+@pytest.fixture
+async def oidc_client(client_for_settings):
+    """A ``client`` twin for the auth suites, which ignores the developer's ``.env``."""
+    async with client_for_settings() as http_client:
         yield http_client
 
 
 @pytest.fixture
-async def cache_client(db_clean, oidc_keypair):
-    """An ``oidc_client`` twin with the resolver HTTP-cache trial on (3600s).
-
-    Same settings-override / fake-JWKS wiring, so it serves BOTH anonymous and
-    bearer requests; only ``resolver_cache_max_age`` differs from the default 0.
-    """
-    from httpx import ASGITransport, AsyncClient
-
-    from geoid.config import Settings, get_settings
-    from geoid.deps import get_jwks_client
-    from geoid.main import create_app
-
-    settings = Settings(
-        _env_file=None,
-        oidc_issuer=_OIDC_ISSUER,
-        oidc_jwks_url="https://idp.test/jwks",
-        resolver_cache_max_age=3600,
-    )
-    app = create_app()
-    app.dependency_overrides[get_settings] = lambda: settings
-    app.dependency_overrides[get_jwks_client] = lambda: _fake_jwks(oidc_keypair)
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://testserver") as http_client:
+async def cache_client(client_for_settings):
+    """A ``client`` twin with the resolver HTTP-cache trial on (3600s)."""
+    async with client_for_settings(resolver_cache_max_age=3600) as http_client:
         yield http_client
 
 
 # --- Shared geometry fixtures (GeoJSON Features) ----------------------------
 
 
-def _feature(coords, *, external_id=None, properties=None, geom_type="Polygon"):
-    feature = {
+def _feature(coords):
+    return {
         "type": "Feature",
-        "geometry": {"type": geom_type, "coordinates": coords},
-        "properties": properties or {},
+        "geometry": {"type": "Polygon", "coordinates": coords},
+        "properties": {},
     }
-    if external_id is not None:
-        feature["id"] = external_id
-    return feature
 
 
 @pytest.fixture

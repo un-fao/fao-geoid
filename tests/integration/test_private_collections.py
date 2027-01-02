@@ -1,22 +1,19 @@
-"""Integration: collections with the inert ``public_read=false`` field end to end.
+"""Integration: the inert ``public_read`` field, a repeat of a private incumbent
+(single + bulk), ``GET /me/geoids``, and the sysadmin ``/manage`` item inventory.
 
-Existence is never masked on either resolver (client ruling 2026-07-09 round 2).
-The public geoid resolver is authentication-invariant and always returns the
-geometry-only body; the hidden external-id resolver remains full for members and
-masked for everyone else. 404 is reserved for a genuinely unknown id. Also covers
-the idempotent mint's uniform body across a private incumbent (single + bulk),
-``GET /me/geoids``, and the sysadmin ``/manage`` item inventory.
+Who sees which body on the resolvers is pinned in ``test_authz_scenarios.py``.
 """
 
 from __future__ import annotations
 
 import pytest
 
-pytestmark = pytest.mark.integration
+from .feature_builders import square as _square
+from .grant_helpers import ADMIN
+from .grant_helpers import create as _create
+from .grant_helpers import mint as _mint
 
-# Module helpers close over ADMIN; the autouse fixture repopulates it per test
-# with a fresh sysadmin JWT (there is no static credential to inline anymore).
-ADMIN: dict[str, str] = {}
+pytestmark = pytest.mark.integration
 
 
 @pytest.fixture(autouse=True)
@@ -25,111 +22,24 @@ def _admin_credential(admin_headers):
     ADMIN.update(admin_headers)
 
 
-def _square(x: float, y: float, *, external_id: str | None = None) -> dict:
-    feature = {
-        "type": "Feature",
-        "geometry": {
-            "type": "Polygon",
-            "coordinates": [[[x, y], [x + 1, y], [x + 1, y + 1], [x, y + 1], [x, y]]],
-        },
-        "properties": {},
-    }
-    if external_id is not None:
-        feature["id"] = external_id
-    return feature
+# --- public_read ----------------------------------------------------------------
 
 
-async def _create(client, slug: str, **over) -> None:
-    body = {"id": slug, "public_write": False, **over}
-    resp = await client.post("/manage/collections", headers=ADMIN, json=body)
-    assert resp.status_code == 201, resp.text
-
-
-async def _grant(client, slug: str, email: str, role: str) -> None:
-    resp = await client.post(
-        f"/collections/{slug}/grants", headers=ADMIN, json={"email": email, "role": role}
-    )
-    assert resp.status_code == 201, resp.text
-
-
-async def _mint(client, slug: str, feature: dict, headers: dict | None = None) -> dict:
-    resp = await client.post(f"/collections/{slug}/items", headers=headers or ADMIN, json=feature)
-    assert resp.status_code == 201, resp.text
-    return resp.json()
-
-
-# --- public_read default --------------------------------------------------------
-
-
-async def test_public_read_defaults_true(client, admin_headers):
-    await client.post("/manage/collections", headers=admin_headers, json={"id": "plain"})
+async def test_public_read_is_reported_as_stored_and_defaults_true(client, admin_headers):
+    plain = {"id": "plain"}
+    closed = {"id": "closed", "public_read": False}
+    created = [
+        (await client.post("/manage/collections", headers=admin_headers, json=body)).json()
+        for body in (plain, closed)
+    ]
     listed = (await client.get("/manage/collections", headers=admin_headers)).json()
-    by_id = {c["id"]: c for c in listed}
-    # Both a freshly created collection and the bootstrap `public` stay readable.
-    assert by_id["plain"]["public_read"] is True
-    assert by_id["public"]["public_read"] is True
 
-
-# --- resolver existence: open on both; public body is always masked ----------------
-
-
-async def test_resolver_serves_private_collection_to_any_geoid_holder(
-    oidc_client, make_token, bearer
-):
-    # The geoid is the capability: exact-geoid resolution ignores public_read.
-    await _create(oidc_client, "priv", public_read=False)
-    minted = await _mint(oidc_client, "priv", _square(10, 10))
-    geoid = minted["geoid"]
-
-    stranger = bearer(make_token(sub="kc-st", email="stranger@x.org"))
-    for headers in (None, stranger, ADMIN):
-        resp = await oidc_client.get(f"/{geoid}", headers=headers)
-        assert resp.status_code == 200, resp.text
-        feature = resp.json()
-        assert feature["type"] == "Feature"
-        assert feature["id"] == geoid
-
-
-async def test_external_id_resolver_serves_private_collection_masked(
-    oidc_client, make_token, bearer
-):
-    # Consistent with GET /{geoid}: an existing (collection, external_id) answers
-    # 200 to every caller — only the BODY is caller-aware. 404 is reserved for a
-    # genuinely unknown external_id, for members and non-members alike.
-    await _create(oidc_client, "priv-x", public_read=False)
-    await _grant(oidc_client, "priv-x", "viewer@x.org", "viewer")
-    await _mint(oidc_client, "priv-x", _square(20, 20, external_id="ext-1"))
-
-    url = "/collections/priv-x/external/ext-1"
-    stranger = bearer(make_token(sub="kc-st", email="stranger@x.org"))
-    viewer = bearer(make_token(sub="kc-vw", email="viewer@x.org"))
-    for headers in (None, stranger):
-        resp = await oidc_client.get(url, headers=headers)
-        assert resp.status_code == 200, resp.text
-        assert set(resp.json()["properties"]) == {"geoid", "uri"}
-
-    for headers in (viewer, ADMIN):
-        resp = await oidc_client.get(url, headers=headers)
-        assert resp.status_code == 200, resp.text
-        assert resp.json()["properties"]["external_id"] == "ext-1"
-
-    for headers in (None, stranger, viewer, ADMIN):
-        unknown = await oidc_client.get("/collections/priv-x/external/nope", headers=headers)
-        assert unknown.status_code == 404
-        assert unknown.json()["message"] == "place not found: priv-x/nope"
-
-
-async def test_public_collection_still_resolves_anonymously(client, unit_square_ccw):
-    minted = await _mint(client, "public", unit_square_ccw, headers={})
-    assert (await client.get(f"/{minted['geoid']}")).status_code == 200
-
-
-async def test_geoid_resolver_ignores_malformed_bearer(client, unit_square_ccw):
-    minted = await _mint(client, "public", unit_square_ccw)
-    resp = await client.get(f"/{minted['geoid']}", headers={"Authorization": "Bearer nope"})
-    anonymous = await client.get(f"/{minted['geoid']}")
-    assert resp.status_code == anonymous.status_code == 200
-    assert resp.content == anonymous.content
+    assert {c["id"]: c["public_read"] for c in created} == {"plain": True, "closed": False}
+    assert {c["id"]: c["public_read"] for c in listed} == {
+        "public": True,
+        "plain": True,
+        "closed": False,
+    }
 
 
 async def test_external_id_resolver_rejects_malformed_bearer(client, ext_collection):
@@ -141,41 +51,6 @@ async def test_external_id_resolver_rejects_malformed_bearer(client, ext_collect
         f"/collections/{ext_collection}/external/mb-1", headers={"Authorization": "Bearer nope"}
     )
     assert resp.status_code == 401
-
-
-# --- public geoid resolver masking is identity- and public_read-independent --------
-
-
-async def test_geoid_resolver_masks_metadata_for_every_caller(oidc_client, make_token, bearer):
-    creator = bearer(make_token(sub="kc-cr", email="cr@x.org"))
-    minted = await _mint(
-        oidc_client, "public", _square(85, 40, external_id="mask-1"), headers=creator
-    )
-    geoid = minted["geoid"]
-
-    stranger = bearer(make_token(sub="kc-st", email="stranger@x.org"))
-    for headers in (None, stranger, creator, ADMIN):
-        resp = await oidc_client.get(f"/{geoid}", headers=headers)
-        assert resp.status_code == 200
-        body = resp.json()
-        assert body["id"] == geoid
-        assert body["geometry"]["type"] == "Polygon"
-        assert set(body["properties"]) == {"geoid", "uri"}
-        assert {link["rel"] for link in body["links"]} == {"self", "alternate"}
-
-
-async def test_viewer_grant_does_not_change_public_geoid_body(oidc_client, make_token, bearer):
-    await _create(oidc_client, "priv-m", public_read=False)
-    await _grant(oidc_client, "priv-m", "viewer@x.org", "viewer")
-    minted = await _mint(oidc_client, "priv-m", _square(105, 40, external_id="mask-3"))
-
-    viewer = bearer(make_token(sub="kc-vw", email="viewer@x.org"))
-    body = (await oidc_client.get(f"/{minted['geoid']}", headers=viewer)).json()
-    assert set(body["properties"]) == {"geoid", "uri"}
-
-    stranger = bearer(make_token(sub="kc-st", email="stranger@x.org"))
-    masked = (await oidc_client.get(f"/{minted['geoid']}", headers=stranger)).json()
-    assert set(masked["properties"]) == {"geoid", "uri"}
 
 
 # --- cross-collection repeats reveal nothing about the incumbent ------------------
@@ -199,26 +74,6 @@ async def test_repeat_of_a_private_incumbent_mints_201_and_names_no_collection(
         body = resp.json()
         assert body == {"geoid": minted["geoid"], "uri": minted["uri"], "external_id": None}
         assert resp.headers["Location"] == minted["uri"]
-
-
-async def test_repeat_body_is_identical_for_stranger_member_and_anonymous(
-    oidc_client, make_token, bearer
-):
-    # The oracle regression pin: membership must make NO difference to the body.
-    await _create(oidc_client, "priv-e", public_read=False)
-    await _grant(oidc_client, "priv-e", "viewer@x.org", "viewer")
-    await _mint(oidc_client, "priv-e", _square(40, 40))
-
-    viewer = bearer(make_token(sub="kc-vw", email="viewer@x.org"))
-    stranger = bearer(make_token(sub="kc-st", email="stranger@x.org"))
-    bodies = []
-    for headers in (viewer, stranger, ADMIN, None):
-        resp = await oidc_client.post(
-            "/collections/public/items", headers=headers, json=_square(40, 40)
-        )
-        assert resp.status_code == 201
-        bodies.append(resp.json())
-    assert all(body == bodies[0] for body in bodies)
 
 
 async def test_bulk_repeat_of_a_private_incumbent_is_accepted(oidc_client, make_token, bearer):
@@ -265,6 +120,9 @@ async def test_me_geoids_lists_only_own_mints_newest_first(oidc_client, make_tok
     bobs = (await oidc_client.get("/me/geoids", headers=bob)).json()
     assert len(bobs) == 1
 
+    nobody = bearer(make_token(sub="kc-dave", email="dave@x.org"))
+    assert (await oidc_client.get("/me/geoids", headers=nobody)).json() == []
+
 
 async def test_me_geoids_pagination(oidc_client, make_token, bearer):
     carol = bearer(make_token(sub="kc-carol", email="carol@x.org"))
@@ -285,14 +143,9 @@ async def test_me_geoids_pagination(oidc_client, make_token, bearer):
 # --- sysadmin /manage item inventory ------------------------------------------------
 
 
-async def test_manage_items_auth_and_404(oidc_client, make_token, bearer):
-    await _create(oidc_client, "inv")
-    assert (await oidc_client.get("/manage/collections/inv/items")).status_code == 401
-    user = bearer(make_token(sub="kc-u", email="u@x.org"))
-    assert (await oidc_client.get("/manage/collections/inv/items", headers=user)).status_code == 403
-    assert (
-        await oidc_client.get("/manage/collections/nope/items", headers=ADMIN)
-    ).status_code == 404
+async def test_manage_items_unknown_collection_is_404(client, admin_headers):
+    resp = await client.get("/manage/collections/nope/items", headers=admin_headers)
+    assert resp.status_code == 404
 
 
 async def test_manage_items_lists_collection_inventory(client, admin_headers):
@@ -311,8 +164,3 @@ async def test_manage_items_lists_collection_inventory(client, admin_headers):
         await client.get("/manage/collections/inv2/items?limit=1", headers=admin_headers)
     ).json()
     assert len(page) == 1
-
-
-async def test_public_items_path_is_still_405(client):
-    # The public enumeration surface stays removed: POST owns /items, GET answers 405.
-    assert (await client.get("/collections/public/items")).status_code == 405

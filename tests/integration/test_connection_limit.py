@@ -1,7 +1,7 @@
 """Database capacity errors answer 503 + Retry-After through the real ``POST /items``.
 
-Two ways to run out of connections, each behind a session dependency that mirrors
-``geoid.db.get_session`` over a dedicated engine:
+Two ways to run out of connections, each with ``geoid.db.get_session`` running over
+a dedicated engine:
 
 * Postgres refuses the connection (SQLSTATE 53300): a role with ``CONNECTION LIMIT 0``
   gets "too many connections for role", the same SQLSTATE as a server-wide
@@ -27,28 +27,19 @@ _PASSWORD = "no-slots"  # noqa: S105 — throwaway role inside the test containe
 
 @asynccontextmanager
 async def _client_over(engine):
-    from geoid.db import get_session
     from geoid.deps import get_jwks_client
     from geoid.main import create_app
 
     sessionmaker = async_sessionmaker(bind=engine, expire_on_commit=False, autoflush=False)
 
-    async def _session_over_engine():
-        async with sessionmaker() as session:
-            try:
-                yield session
-                await session.commit()
-            except Exception:
-                await session.rollback()
-                raise
-
     app = create_app()
-    app.dependency_overrides[get_session] = _session_over_engine
     app.dependency_overrides[get_jwks_client] = lambda: None  # anonymous write: no token to verify
-    async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://testserver"
-    ) as client:
-        yield client
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("geoid.db.get_sessionmaker", lambda: sessionmaker)
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://testserver"
+        ) as client:
+            yield client
 
 
 @pytest.fixture
