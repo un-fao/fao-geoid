@@ -12,7 +12,7 @@
   the golden-vector + deterministic-geoid suites pin the output bytes (M6/L13).
 - The dead 0002 paging index is gone (M17).
 - The engine runs READ COMMITTED — the stated dependency of
-  ``place_repo._resolve_incumbent_slug``'s bounded retry (L13).
+  ``place_repo._resolve_incumbent``'s re-read (L13).
 """
 
 from __future__ import annotations
@@ -120,7 +120,7 @@ async def test_dead_paging_index_is_dropped(session):
 
 
 async def test_engine_isolation_level_is_read_committed(session):
-    # _resolve_incumbent_slug's bounded retry relies on READ COMMITTED taking a
+    # _resolve_incumbent's re-read relies on READ COMMITTED taking a
     # fresh snapshot per statement (it breaks under REPEATABLE READ). Pin it so an
     # engine-config change can't silently invalidate the race recovery.
     level = (await session.execute(text("SHOW transaction_isolation"))).scalar_one()
