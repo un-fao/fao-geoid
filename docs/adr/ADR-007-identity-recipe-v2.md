@@ -1,6 +1,9 @@
 # ADR-007 — Identity recipe v2: engine-independent integer-lattice canonicalization
 
 - **Status:** Accepted — 2026-07-02 (senior-review finding H5; sanctioned identity-version event)
+- **Superseded in part by:** [ADR-011](ADR-011-python-client.md): recipe v2 is permanent for the
+  existing entry points, so a recipe change is no longer a normal event. The Python reference now
+  lives in `packages/fao-geoid/src/fao_geoid/_identity.py`
 - **Amended:** §7 — the cell size is a recipe constant only; the unused grid setting was removed
 - **Amended:** §1's `|lon|·1e7 ≤ 1,800,000,000` assumed |lon| ≤ 180, which
   [ADR-012](ADR-012-latitude-only-coordinate-bounds.md) drops. The recipe is unchanged; the
@@ -127,20 +130,6 @@ GEOS/PostGIS calls remain in the identity bytes — only coordinate *accessors* 
    `geometry_identity.SCALE`, pinned equal by a unit test. No runtime setting carries it. Retunes
    remain migration events — now identity-version events.
 
-## Lessons table (research gates 1a/1b — each footgun with v2's answer)
-
-| # | Footgun (evidence) | v2 answer |
-|---|---|---|
-| 1 | Tie rounding differs per library (GEOS half-up, SnapToGrid half-even, C half-away, Python half-even) | Pin **half-even on the exact double product**; exact-tie golden vectors |
-| 2 | scale-multiply vs grid-divide not bit-equal even in the same cell (GEOS 3.10↔3.11↔3.13) | Multiply by integer `SCALE=10^7` only; **hash int64 indices, never floats** |
-| 3 | `-0.0` survives float paths into WKB | Integer lattice has no `-0` by construction; pinned by a vector |
-| 4 | Consecutive-duplicate vertices removed by GEOS reducer + SnapToGrid | v2 removes coincident lattice runs (cyclically) — same shape at identity precision |
-| 5 | Collapsed elements silently REMOVED (`flags=0`) → silent identity merges | v2 **REJECTS** lattice degeneracy at mint (422/GD001) |
-| 6 | Topology repair adds/moves vertices; the noder is version-sensitive | v2 is pointwise-only; validity enforced at the boundary, never repaired in the hash path |
-| 7 | Component ordering/orientation delegated to `GEOSNormalize` | v2 owns them as frozen spec constants (integer shoelace CCW, min-vertex rotation, byte sort) |
-| 8 | Even "newer GEOS" isn't safe (3.13 reverts 3.11's change) | Zero engine calls in the identity bytes — accessors only |
-| 9 | The CI image's GEOS varies by build date | Moot under v2: CI and Cloud SQL must (and do) agree bit-for-bit |
-
 ## Rejected alternatives
 
 - **Keep v1 and pin the GEOS build forever** — impossible on managed Cloud SQL (Google controls
@@ -167,8 +156,6 @@ GEOS/PostGIS calls remain in the identity bytes — only coordinate *accessors* 
   "deployed function ≡ Python reference". `--generate` is pure Python (no DB) and refuses to
   overwrite a fixture whose digests differ without `--force` — corpus regeneration is a
   recipe-version event by construction.
-- **`local-scripts/rehash_geom_hashes.py` is dead post-0008** (its `pg_proc` probe fails fast —
-  desirable): under a derived geoid there is no survivable re-hash, only identity-version events.
 - **Dual maintenance** of the SQL and Python implementations, held together by the byte-level
   parity suite (digests AND `canonical_bytes`) over every vector, on every CI run and every deploy.
 - The engine columns in `dedup_recipe_stamp` become forensics only (no longer identity-load-bearing).

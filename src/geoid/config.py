@@ -137,10 +137,8 @@ class Settings(DatabaseSettings):
     )
 
     # --- OIDC resource-server auth (Keycloak) — the ONLY authentication path.
-    #     oidc_enabled gates on issuer + jwks_url. Unset (development only) the
-    #     service is anonymous-only: every bearer credential is rejected with 401.
-    #     Outside development both MUST be set or the service refuses to boot
-    #     (see _require_oidc_outside_development). ----------------------------
+    #     Enabled by issuer + jwks_url; without them every bearer credential is
+    #     rejected with 401. ---------------------------------------------------
     oidc_issuer: str | None = Field(
         default=None,
         description="OIDC issuer (the realm URL); auth/token endpoints derive from it.",
@@ -169,10 +167,8 @@ class Settings(DatabaseSettings):
         default=30, ge=0, description="Clock-skew leeway (seconds) for exp/nbf validation."
     )
 
-    # --- Swagger OAuth2 (Authorization Code + PKCE) — OFF by default. The paste-a-
-    #     bearer button is always present (it carries a Keycloak JWT); this flag only
-    #     adds the interactive login flow, gated so /openapi.json and /docs are
-    #     byte-identical to today when it is off.
+    # --- Swagger OAuth2 (Authorization Code + PKCE) — OFF by default. Adds an
+    #     interactive login to /docs; needs OIDC enabled.
     swagger_oauth2_enabled: bool = Field(default=False)
     swagger_oauth2_client_id: str = Field(default="geoid-fe")
 
@@ -185,8 +181,6 @@ class Settings(DatabaseSettings):
 
     @model_validator(mode="after")
     def _require_oidc_outside_development(self) -> Settings:
-        # Fail fast so a missing OIDC env var can never leave a deployed environment
-        # with zero authentication paths (Keycloak is the only credential validator).
         if self.environment != "development" and not self.oidc_enabled:
             raise ValueError(
                 f"OIDC is not configured in {self.environment!r}; set GEOID_OIDC_ISSUER "
@@ -197,12 +191,7 @@ class Settings(DatabaseSettings):
 
     @property
     def base_url_clean(self) -> str:
-        """Public base for link derivation: BASE_URL (no trailing slash) + ROOT_PATH.
-
-        When the API sits behind a proxy sub-path (root_path, e.g. '/geoid'), every
-        minted URI / OGC link must carry that prefix to stay resolvable. root_path is
-        already normalised to '' or '/<path>', so this concatenation is safe.
-        """
+        """Public base for link derivation: BASE_URL (no trailing slash) + ROOT_PATH."""
         return self.base_url.rstrip("/") + self.root_path
 
     @property

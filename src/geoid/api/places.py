@@ -1,16 +1,10 @@
 """Write / registry router — the product surface.
 
-POST a polygon → ``{geoid, uri}``; resolve durably by geoid; resolve by
-``(external_id, collection)``. Anonymous POSTs are allowed into ``public_write``
-collections via the shared registry service (no special code path).
-
-Four operations are public (visible in ``/docs``): ``POST /items``,
-``POST /items/bulk``, the resolver ``GET /{geoid}`` and its bulk form
-``POST /bulk_resolve``. They are deliberately authentication-invariant: Authorization is
-ignored, public mints record no caller identity, and both resolvers always return
-the anonymous representation. The
-collection-scoped originals stay live and are simply hidden from the schema —
-hiding is cosmetic, never an authorization control.
+Four operations are public: ``POST /items``, ``POST /items/bulk``, ``GET /{geoid}`` and
+``POST /bulk_resolve``. They ignore Authorization: public mints record no caller
+identity, and both resolvers return the anonymous representation (ADR-009, ADR-010).
+The other routes here are live but hidden from ``/docs`` outside the review environment,
+which is cosmetic, never an authorization control.
 
 Each write operation is ONE handler served at TWO paths: ``_writes`` is included
 into ``router`` twice (bare for the public paths, prefixed for the collection-scoped
@@ -180,19 +174,7 @@ async def create_items_bulk(
     session: AsyncSession = Depends(get_session, scope="function"),
     settings: Settings = Depends(get_settings),
 ) -> BulkReport:
-    """Bulk-mint geoids from a GeoJSON FeatureCollection, in-request.
-
-    Partial success at the *report* level, atomic at the *transaction* level: the
-    whole batch runs in ONE database transaction, committed before the 200 is sent
-    (the session dependency is function-scoped), so a received report confirms its
-    accepted rows are stored. After a timeout or disconnect the outcome is unknown:
-    the batch may or may not have committed. There is no resumability; re-submitting
-    is safe because the mint is idempotent (already-minted features come back
-    accepted with their existing geoid).
-    """
-    # A write bound MUST error, never truncate: too many features rejects the
-    # whole request (413) before any insert. Auth (anon → public_write) is checked
-    # once up front in the service, since it depends on principal + collection only.
+    """Partial success per feature, but ONE transaction, committed before the 200 is sent."""
     if len(body.features) > settings.bulk_max_features:
         raise BulkLimitExceededError(len(body.features), settings.bulk_max_features)
     collection = await listing_service.require_collection(session, collection_id)
@@ -234,13 +216,8 @@ async def list_my_geoids(
     return [PlaceRecord.from_row(row, base_url=settings.base_url_clean) for row in rows]
 
 
-# The public paths come from the bare include, the collection-scoped ones from the
-# prefixed include — same handlers, so the two shapes cannot drift. Both run BEFORE
-# the /{geoid} catch-all below, so the literal single segment "items" is matched as
-# a route, not parsed as a geoid.
-# {collection_id} is deliberately absent from the handler signatures (see
-# _target_collection), so the scoped include declares it through a no-op dependency
-# that documents it wherever the scoped paths are listed.
+# Both includes stay before the /{geoid} catch-all, like every literal route. The no-op
+# dependency documents {collection_id}, which the signatures omit (see _target_collection).
 async def _scoped_collection_path(collection_id: str = Path()) -> None:
     pass
 
@@ -268,13 +245,11 @@ router.include_router(
 )
 async def resolve_geoids(
     body: ResolveRequest,
-    # Read-only: the request scope commits after the reply, keeping that round trip
-    # off the public lookup path.
+    # Read-only: request scope on purpose, see get_session.
     session: AsyncSession = Depends(get_session),
     settings: Settings = Depends(get_settings),
 ) -> ResolveResponse:
-    # Authentication-invariant like GET /{geoid}: no principal dependency, so the
-    # body is always the anonymous representation.
+    # Authentication-invariant (ADR-009): no principal dependency on purpose.
     if len(body.geoids) > settings.bulk_resolve_max_geoids:
         raise BulkLimitExceededError(
             len(body.geoids),
@@ -306,14 +281,11 @@ async def resolve_geoid(
     response: Response,
     fmt: GeometryFormat = Depends(output_format),
     if_none_match: str | None = Header(default=None, include_in_schema=False),
-    # Read-only: the request scope commits after the reply, keeping that round trip
-    # off the public lookup path.
+    # Read-only: request scope on purpose, see get_session.
     session: AsyncSession = Depends(get_session),
     settings: Settings = Depends(get_settings),
 ) -> FeatureModel | Response:
-    # This public operation is authentication-invariant: Authorization is not a
-    # dependency and therefore cannot change the body, cache policy, or error
-    # contract. Every caller receives the anonymous geometry + {geoid, uri} view.
+    # Authentication-invariant (ADR-009): no principal dependency on purpose.
     row = await place_repo.get_by_geoid(session, geoid)
     if row is None:
         raise PlaceNotFoundError(str(geoid))
@@ -328,9 +300,7 @@ async def resolve_geoid(
     if isinstance(cache, Response):
         return cache
     feature = ogc_service.build_feature(settings, row, full=False)
-    # BOTH header merges are required: FastAPI copies the injected response's
-    # headers only on the model-return (GeoJSON) path, never onto the returned
-    # WKT response — that one gets them via feature_response(headers=...).
+    # BOTH header merges are required: GeoJSON takes this one, WKT the one in feature_response.
     response.headers.update(cache)
     return feature_response(feature, fmt, headers=cache)
 
@@ -366,10 +336,6 @@ async def resolve_by_external_id(
     settings: Settings = Depends(get_settings),
 ) -> FeatureModel | Response:
     collection = await listing_service.require_collection(session, collection_id)
-    # The reserved public collection stores external_id without uniqueness
-    # (migration 0012 excludes it from the unique index), so a lookup there
-    # could match many rows — an explicit 400 (user ruling 2026-07-16), never
-    # a masking 404: this API reserves 404 for a genuinely unknown id.
     if collection.slug == settings.public_collection:
         raise PublicExternalIdLookupError(collection.slug)
     row = await place_repo.get_by_external_id(session, collection.id, external_id)
@@ -384,9 +350,8 @@ async def resolve_by_external_id(
     )
     if isinstance(cache, Response):
         return cache
-    # Existence is never masked (client ruling 2026-07-09 round 2 — consistent
-    # with the geoid resolver); only the BODY is caller-aware, on the same
-    # query-avoiding order as resolve_geoid.
+    # Existence is never masked; only the BODY is caller-aware, and the grant is queried
+    # only when nothing cheaper decides it.
     created_by = (row["provenance"] or {}).get("created_by")
     full = authz_service.can_see_metadata(principal, created_by, None)
     if not full and not principal.is_anonymous:
@@ -395,7 +360,6 @@ async def resolve_by_external_id(
         )
         full = authz_service.can_see_metadata(principal, created_by, grant)
     feature = ogc_service.build_feature(settings, row, full=full)
-    # Same dual merge as resolve_geoid (injected-response headers reach only the
-    # GeoJSON model path; the WKT Response takes them via feature_response).
+    # Same dual merge as resolve_geoid.
     response.headers.update(cache)
     return feature_response(feature, fmt, headers=cache)

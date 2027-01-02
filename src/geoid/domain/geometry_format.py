@@ -1,4 +1,4 @@
-"""Geometry serialization formats — the single home for all format knowledge.
+"""Geometry formats: WKT converted to and from GeoJSON, and the choice of output format.
 
 The canonical form is the **GeoJSON geometry dict** (``{"type": ..., "coordinates": ...}``):
 the database reads and writes GeoJSON only, and the identity recipe is computed from it.
@@ -52,11 +52,12 @@ def _check_wkt_text(raw: str) -> None:
     """Reject WKT that GEOS would silently misread, from the text alone.
 
     GEOS matches type names by prefix (``POINTS`` reads as ``POINT``) and stops at a
-    NUL. Before 3.12 it also infers XY for a point whose third ordinate is NaN (so a
-    Z or M dimension can vanish) and ignores text after the first geometry. Checking
-    the text needs none of GEOS's or shapely's version-dependent behaviour. EMPTY
-    is rejected outright: no empty geometry is accepted, and older shapely cannot
-    map one.
+    NUL. It can also infer XY for a point whose third ordinate is NaN, so a Z or M
+    dimension vanishes: before 3.12 for every type, and in 3.13 still for a MULTIPOINT
+    without inner parentheses. Before 3.12 it ignores text after the first geometry.
+    Checking the text needs none of GEOS's or shapely's version-dependent behaviour.
+    EMPTY is rejected outright: no empty geometry is accepted, and shapely 2.1 cannot
+    map a MULTIPOINT with an empty member.
     """
     if not raw.isascii():
         raise ValueError("invalid WKT geometry: the text must be ASCII")

@@ -1,11 +1,8 @@
 """Management router (admin-gated) — collection create + list, item inventory.
 
 Collections are the flat entry point: the catalog tier is a single internal row
-(bootstrap-created) and is not exposed here. Item listing is sysadmin-only and
-lives under ``/manage`` (2026-07-03 requirement — a narrowed reversal of the
-earlier remove-all-enumeration ruling): geometry-free records, while the public
-``GET /collections/{id}/items`` stays 405 (POST owns that path) and the OGC
-conformance surface is untouched.
+and is not exposed here. Item listing is sysadmin-only and returns geometry-free
+records; the public ``GET /collections/{id}/items`` stays 405 (POST owns that path).
 """
 
 from __future__ import annotations

@@ -163,8 +163,6 @@ degeneracy, the WKT text rules and the bulk caps.
 - **(=) IMMUTABLE is nominal.** `geoid_lat_within_area_of_use` reads `proj.db`, whose answer could in
   principle change after a PROJ or EPSG upgrade. For EPSG:4326, whose area of use is "World", that
   has no practical effect.
-- **(−) The deploy depends on PROJ data.** The migration refuses to run where
-  `postgis_srs('EPSG','4326')` does not report [-90, 90].
 
 ## Examples
 

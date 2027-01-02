@@ -29,15 +29,10 @@ dependencies = [
 [project.optional-dependencies]
 # OIDC resource-server auth (Keycloak / FAO IdP). PyJWT is the smallest battle-tested
 # fit: jwt.decode(algorithms=["RS256"]) rejects none / alg-confusion and validates
-# iss/aud/exp/nbf with leeway, and PyJWKClient gives an in-process JWKS-by-kid cache.
-# Imported lazily inside auth/oidc.py + deps.py so an image built WITHOUT this extra
-# still imports cleanly, but Keycloak is the ONLY auth path — REQUIRED for any
-# authenticated deployment (Dockerfile `uv sync --extra oidc`).
+# iss/aud/exp/nbf with leeway, and PyJWKClient caches the key set in-process.
+# deps.py imports it lazily; REQUIRED for any authenticated deployment.
 oidc = ["pyjwt[crypto]>=2.15"]
-# Operational tooling baked into the deployed image: scripts/dedup_vectors.py runs
-# as a post-deploy Cloud Run job (the golden-vector identity canary) and needs the
-# sync psycopg driver, which is otherwise dev-only. Installed via the Dockerfile's
-# `uv sync --extra ops`.
+# Sync driver for scripts/ run from the deployed image (the identity canary job).
 ops = ["psycopg[binary]>=3.2"]
 
 [project.scripts]
@@ -48,7 +43,6 @@ dev = [
     "pytest>=8.3",
     "pytest-asyncio>=0.24",
     "pytest-cov>=6.0",
-    "anyio>=4.6",
     "httpx>=0.27",
     "testcontainers[postgres]>=4.8",
     "ruff>=0.15",
@@ -99,7 +93,6 @@ ignore = ["B008"]  # FastAPI Depends(...) in defaults is idiomatic
 [tool.ruff.lint.per-file-ignores]
 # Tests carry inline GeoJSON / URL literals where wrapping hurts readability.
 "tests/**" = ["E501"]
-"packages/fao-geoid/tests/**" = ["E501"]
 # Migrations embed long SQL strings (trigger bodies, RAISE messages).
 "migrations/**" = ["E501"]
 # Dev scripts have aligned print/format lines where wrapping hurts readability.

@@ -1,5 +1,3 @@
-# Ruff reads [tool.ruff] from pyproject.toml (line-length 100, select, per-file-ignores),
-# so config lives in one place. This is the single lint/format gate (CI no longer runs ruff).
 repos:
   - repo: https://github.com/astral-sh/ruff-pre-commit
     rev: v0.15.16

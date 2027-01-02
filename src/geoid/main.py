@@ -51,7 +51,7 @@ _JWKS_PREFETCH_TIMEOUT_S = 5.0
 
 async def _prefetch_jwks() -> None:
     """Warm the JWKS key-set cache so the first authenticated request after a
-    cold start skips the ~200-340 ms blocking key fetch (perf F3, 2026-07-10)."""
+    cold start skips the ~200-340 ms blocking key fetch."""
     try:
         from geoid.deps import get_jwks_client
 
@@ -138,13 +138,10 @@ async def lifespan(app: FastAPI):
 def _swagger_oauth2(settings: Settings) -> tuple[list, dict | None]:
     """Optional Swagger Authorization-Code+PKCE config (off by default).
 
-    Returns ``(dependencies, init_oauth)``. When the flag is off (or OIDC is not
-    enabled — the auth/token URLs derive from the issuer), both are empty/None, so
-    ``FastAPI(...)`` sees its defaults and ``/openapi.json`` + ``/docs`` are
-    byte-identical to today. When on, an ``OAuth2AuthorizationCodeBearer`` scheme is
-    declared (``auto_error=False`` → non-blocking, NOT a hard route gate) purely so
-    Swagger renders the PKCE login button; the obtained token rides the same
-    Authorization header ``require_principal`` already reads.
+    Returns ``(dependencies, init_oauth)``, empty/None when the flag or OIDC is off
+    (the auth/token URLs derive from the issuer). The scheme is ``auto_error=False``,
+    NOT a route gate: it only makes Swagger render the PKCE login button, and the
+    token rides the Authorization header ``require_principal`` already reads.
     """
     if not (settings.swagger_oauth2_enabled and settings.oidc_enabled):
         return [], None
@@ -209,15 +206,10 @@ def create_app() -> FastAPI:
     )
     register_exception_handlers(app)
 
-    # Probe surface first, then the OGC read surface, the per-collection grant
-    # routes, the registry/resolver, and the admin /manage router. The grants
-    # router is mounted BEFORE places so its literal /collections/... routes are
-    # matched ahead of the root /{geoid} catch-all; /health is a literal path —
-    # no OGC collision. Everything but `places` is hidden from /docs: the public
-    # surface is the four registry operations. Hiding is
-    # cosmetic — every route stays live and keeps its existing auth gate — so the
-    # review env lists everything but the OGC reads, which were hidden before the
-    # public surface was narrowed.
+    # `places` holds the /{geoid} catch-all, so the routers with literal single-segment
+    # routes (health, ogc) must come before it. Only the four public operations are listed
+    # in /docs. Hiding is cosmetic: every route stays live behind its own auth gate. The
+    # review env lists everything but the OGC reads.
     app.include_router(health.router, include_in_schema=False)
     app.include_router(ogc.router, include_in_schema=False)
     app.include_router(grants.router, include_in_schema=False)

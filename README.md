@@ -22,7 +22,8 @@ Developed by FAO under the [Open Foris Initiative](https://openforis.org).
 - **Immutable** — records are insert-only. Corrections mint a new geoid; old ones resolve forever.
 - **Anonymous** — minting and resolving need no account.
 - **Standards-based** — GeoJSON (RFC 7946) in and out, WKT accepted, OGC API Features conventions.
-- **Self-hostable** — environment-driven configuration; the only dependency is PostgreSQL + PostGIS.
+- **Self-hostable** — environment-driven configuration; it needs PostgreSQL + PostGIS and,
+  outside `development` mode, an OIDC provider.
 
 ## API
 
@@ -84,20 +85,20 @@ always selects WKT.
 ### Bulk mint
 
 Submit a GeoJSON FeatureCollection. Features are processed in order within the request, each one
-minted or matched to its existing geoid exactly as a single mint would be. The response is always
-`200` with a per-feature report: one bad feature never sinks the batch (partial success), and
-identical geometries within a batch all receive the same geoid. The exception is an otherwise valid
-feature whose `id` is not storable text (a NUL byte or an unpaired surrogate): it refuses the whole
-batch with `422`. The FAO-hosted instance accepts up to 4,000 features per request; a self-hosted
-instance defaults to 1,000 (`GEOID_BULK_MAX_FEATURES`). Larger requests are refused with `413`,
-never truncated. Once a request has spent 120 seconds storing features (`GEOID_BULK_TIME_LIMIT_MS`),
-the remaining ones are not checked or stored; they are listed in `rejected` with the reason
-`time_limit`, so send those again. Processing time grows with batch size, so keep the client timeout
-generous for large batches. A received report means the accepted features are stored. After a
-timeout or disconnect the outcome is unknown; submitting the batch again is safe and returns the
-same geoids.
-An asynchronous, storage-based ingestion path for very large datasets (upload a file, then poll a
-job) is planned but not available yet.
+minted or matched to its existing geoid exactly as a single mint would be. The response is a `200`
+with a per-feature report: one bad feature does not sink the batch (partial success), and identical
+geometries within a batch all receive the same geoid. There are two exceptions, which refuse the
+whole batch with `422`: an entry in `features` that is not a JSON object, and an otherwise valid
+feature whose `id` is not storable text (a NUL byte or an unpaired surrogate). The FAO-hosted
+instance accepts up to 4,000 features per request; a self-hosted instance defaults to 1,000
+(`GEOID_BULK_MAX_FEATURES`). Larger requests are refused with `413`, never truncated. Once a request
+has spent 120 seconds storing features (`GEOID_BULK_TIME_LIMIT_MS`), the remaining ones are not
+checked or stored; they are listed in `rejected` with the reason `time_limit`, so send those again.
+Processing time grows with batch size, so keep the client timeout generous for large batches. A
+received report means the accepted features are stored. After a timeout or disconnect the outcome is
+unknown; submitting the batch again is safe and returns the same geoids. An asynchronous,
+storage-based ingestion path for very large datasets (upload a file, then poll a job) is planned but
+not available yet.
 
 ```bash
 curl -s http://localhost:8000/items/bulk -H 'Content-Type: application/json' -d '{
@@ -219,7 +220,7 @@ uv run uvicorn geoid.main:app --reload
 ```
 
 Open `http://localhost:8000/docs`. If host port 5432 is taken, use
-`GEOID_DB_PORT=5433 docker compose up -d db`.
+`GEOID_DB_PORT=5433 docker compose up -d db` and change the port in `GEOID_DATABASE_URL` in `.env`.
 
 **Sample data:** `uv run python scripts/seed_samples.py` mints the plots in `samples/`, then shows
 an idempotent repeat, a rejected self-intersecting polygon, and a resolve. See

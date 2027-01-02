@@ -1,14 +1,7 @@
 """Custom responses.
 
 OGC API Features serves GeoJSON features with the ``application/geo+json`` media
-type (not ``application/json``); some clients content-negotiate on it. We subclass
-``JSONResponse`` only to set that media type — FastAPI already serializes the
-``response_model`` efficiently, so no faster JSON library is needed here.
-
-Also the single home of the flag-gated resolver HTTP-cache trial
-(:func:`resolver_cache`): the geoid and external-id resolvers delegate here so
-the header semantics, ETag shape, and RFC 9110 If-None-Match matching cannot
-drift between routes even though only the latter is caller-aware.
+type (not ``application/json``); some clients content-negotiate on it.
 """
 
 from __future__ import annotations
@@ -35,7 +28,7 @@ class GeoJSONResponse(JSONResponse):
 def feature_response(
     feature: FeatureModel, fmt: GeometryFormat, headers: dict[str, str] | None = None
 ) -> FeatureModel | PlainTextResponse:
-    """Render a single feature in the negotiated format (shared by all item routes).
+    """Render a single feature in the negotiated format (for both single-feature resolvers).
 
     GeoJSON returns the model unchanged (FastAPI serialises it via the route's
     ``GeoJSONResponse``); WKT returns a bare ``text/plain`` body with the reciprocal

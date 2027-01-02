@@ -102,9 +102,10 @@ route there except the OGC reads, restoring the surface published before this na
 public operations) for pre-production use, while production publishes only the public operations.
 
 **Hiding is cosmetic, never an authorization control.** Every hidden route stays live and keeps its
-existing gate. That this is true is proved on every deploy: `scripts/smoke_test.py` exercises `/`,
-`/conformance`, `/collections`, `/collections/{id}` and the external-id resolver, and `deploy.yml`
-hard-gates on `GET /health` — all of them absent from the schema.
+existing gate. Each deploy proves part of this: `scripts/smoke_test.py` exercises `/` and
+`/conformance`, and `deploy.yml` hard-gates on `GET /health`. A review deploy also runs the scoped
+writes and checks that the external-id resolver answers 400 in the public collection. The
+`/collections` reads need a sysadmin token, so the pipeline does not run them.
 
 ### 4. The three public operations are authentication-invariant
 
@@ -147,9 +148,6 @@ managed surfaces.
   deploy smoke probe converges instead of accumulating rejects. `scripts/smoke_test.py --mint`
   submits its sentinel twice and asserts the two 201s are byte-identical — the deploy gate on this
   ADR's central rule.
-- **The 2026-07-09 disclosure work is retired, not paused.** Reviving it would require reinstating
-  a conflict for it to attach to. The masking rationale it rested on is now satisfied structurally
-  (the body carries nothing to mask) rather than by a runtime gate — a strictly stronger position.
 - **The geometry-uniqueness invariant is untouched.** `UNIQUE (geom_hash)` on `geoid_registry`
   still enforces one geometry → one geoid globally; only the HTTP expression of a collision changed.
 - **`uq_geoid_registry_geom_hash` should now never reach an error handler.** The `IntegrityError`

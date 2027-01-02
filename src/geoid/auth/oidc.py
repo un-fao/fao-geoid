@@ -1,17 +1,8 @@
 """Pure OIDC claim → Principal mapping and Keycloak JWT validation.
 
-No FastAPI, no DB, no network state held here: :func:`decode_and_validate` takes
-the ``PyJWKClient`` as a parameter so it stays unit-testable with a fake (injected)
-JWKS — ``tests/unit/test_oidc.py`` mints synthetic RS256 tokens against an in-test
-keypair, no network. PyJWT is imported at module top because this module is only
-ever loaded when OIDC is active (``deps.py`` imports it lazily) or under tests
-(where the ``oidc`` dev extra is present); an image without the extra never imports
-it, so ``deps.py`` still imports cleanly without PyJWT.
-
-Confirmed from the live ``<realm>`` realm metadata: RS256; our API
-audience is ``geoid-be``; the global admin role is ``geoid.sysadmin`` at
-``resource_access["geoid-roles"]["roles"]``; ``sub`` is the stable identity; tokens
-carry ``email`` + ``email_verified``.
+No network state held here: :func:`decode_and_validate` takes the ``PyJWKClient`` as a
+parameter, so tests can inject a fake. PyJWT is imported at module top because
+``deps.py`` imports this module lazily.
 """
 
 from __future__ import annotations

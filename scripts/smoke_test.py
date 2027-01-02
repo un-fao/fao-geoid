@@ -21,6 +21,10 @@ Env:
                        optional; the public base links must carry when it differs
                        from the URL under test (smoking the direct *.run.app URL)
     GEOID_COLLECTION   default public
+    GEOID_PUBLIC_COLLECTION
+                       default public; the server's reserved public collection.
+                       When the server uses another name, set this and
+                       GEOID_COLLECTION to it, or --mint fails
     GEOID_BEARER_TOKEN a valid Keycloak access token (JWT). One carrying the
                        sysadmin role enables the admin-gated collection read checks
                        (GET /collections, GET /collections/{id}) and minting into a

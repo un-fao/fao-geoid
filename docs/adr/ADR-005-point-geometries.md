@@ -28,7 +28,7 @@ is a **gate relaxation**, not a feature build.
 
 Accept **Point** and **MultiPoint**; keep **lines and GeometryCollection rejected**. **Reuse the frozen
 v1 recipe verbatim** — points flow through the identical canonicalization and the same
-`geoid_id_default`. No recipe change, no new recipe version, no `dedup_recipe_stamp` row, **zero risk to
+`geoid_from_geom_hash`. No recipe change, no new recipe version, no `dedup_recipe_stamp` row, **zero risk to
 existing polygon identity**. A point with sub-`1e-7` jitter dedups to the same geoid exactly as a
 polygon vertex does (golden vector `point_subgrid_jitter`).
 
@@ -54,8 +54,6 @@ retroactively closes the same hole for polygons).
 
 ### Rejected alternatives
 
-- **Accept lines too** — out of scope; lines reintroduce direction-normalization and degenerate-collapse
-  questions the point case avoids, and the client did not ask for them.
 - **A new recipe version / per-type tolerance** — unnecessary; the client asked for the *same*
   tolerance, and a recipe change would be an identity-version event risking every existing geoid.
 
@@ -63,12 +61,4 @@ retroactively closes the same hole for polygons).
 
 - **(+)** Point/MultiPoint mint content-addressed UUIDv8 geoids and dedup identically to polygons; same
   geometry within `1e-7` → same geoid → 409 + incumbent.
-- **(=)** Two pre-existing, out-of-scope behaviors carry over **unchanged** from polygons. (1) **3D (Z)
-  coordinates are not supported**: a geometry carrying a Z ordinate is rejected explicitly at the Python
-  validator (GeoID is 2D-only) with a clear **422**, the same trust boundary that rejects lines/
-  GeometryCollection — stack-independent and unit-tested (no longer the prod-only, untestable DB artifact
-  it once was; see [ADR-006](ADR-006-2d-only.md)). (2) A geometry whose vertices all collapse under
-  `1e-7` to nothing would
-  canonicalize to empty — now blocked for every type by `ck_place_geom_not_empty`.
-- **(=)** No identity event: existing polygon geoids are byte-for-byte unchanged; the golden corpus only
-  gains appended point vectors at `recipe_version "v1"`.
+- **(=)** 3D (Z) coordinates stay unsupported; see [ADR-006](ADR-006-2d-only.md).

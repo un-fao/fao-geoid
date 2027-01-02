@@ -14,31 +14,10 @@ Run every command from the repository root (where `pyproject.toml` lives).
 - Docker — for the local PostGIS stack and the testcontainers-based integration tests.
 - Python ≥ 3.11.
 
-## Setup
+## Setup and local run
 
-```bash
-uv sync                 # create the venv + install (editable) from the lockfile
-cp .env.example .env     # set GEOID_DATABASE_URL, GEOID_BASE_URL; GEOID_OIDC_* required outside development
-```
-
-## Run locally
-
-Bring up PostGIS, apply the schema, then run the API with autoreload:
-
-```bash
-docker compose up -d db
-uv run alembic upgrade head
-uv run uvicorn geoid.main:app --reload
-```
-
-Or run the whole stack (API + PostGIS) in one command:
-
-```bash
-docker compose up --build
-```
-
-Open `http://localhost:8000/docs` for Swagger and `http://localhost:8000/` for the OGC landing page.
-If host port 5432 is taken, use `GEOID_DB_PORT=5433 docker compose up -d`.
+Follow the [README Quickstart](README.md#quickstart). `.env` needs `GEOID_OIDC_*` only outside
+`development`.
 
 ## Branches & pull requests
 
@@ -81,19 +60,11 @@ uv run alembic revision -m "describe the change"   # name the file NNNN_snake_ca
 uv run alembic upgrade head                         # = uv run geoid migrate
 ```
 
-Keep exactly one head (`uv run alembic heads`, part of the PR checks below). **Never edit an
-already-applied migration — ship a new one.**
+Keep exactly one head (`uv run alembic heads`). A PR must pass this check, the pre-commit run and
+the coverage run above. **Never edit an already-applied migration — ship a new one.**
 
 Name constraints `uq_`/`ck_`/`fk_` and indexes `_idx`/`_gix`. Do not rename an applied
 constraint: `api/errors.py` switches on constraint names, so a rename changes HTTP responses.
-
-## Checks a PR must pass
-
-```bash
-uv run --with pre-commit pre-commit run --all-files                                 # lint / format
-uv run alembic heads                                                                # exactly one head
-uv run pytest --cov=geoid --cov=fao_geoid --cov-report=term-missing --cov-fail-under=80
-```
 
 ## Cutting a release
 
@@ -102,9 +73,6 @@ Maintainers only:
 1. Bump `project.version` in `pyproject.toml` and run `uv lock` so the lockfile matches.
 2. Prepend a `## [X.Y.Z] - DATE` section to `CHANGELOG.md` (Keep a Changelog format).
 3. Commit both, tag `vX.Y.Z`, and create a GitHub Release with that changelog section as the notes.
-
-`CHANGELOG.md` is the single source of truth; the GitHub Release body is derived from its version
-section.
 
 ## The fao-geoid package
 
@@ -126,15 +94,11 @@ code. Such a change:
 - passes the differential test (`tests/integration/test_identity_differential.py`);
 - updates the pin in `packages/fao-geoid/tests/test_freeze.py` in the same commit.
 
-Before the first release, a repository administrator sets up publishing once:
-
-- Add a tag ruleset that lets only release maintainers create, update or delete `client-v*`
-  tags.
-- Create the `testpypi` and `pypi` GitHub environments, allow each to deploy only from
-  `client-v*` tags, and add a required reviewer to `pypi`. GitHub creates a missing environment
-  without protection, so check these rules are in place before pushing a tag.
-- On TestPyPI and on PyPI, register `publish-client.yml` as a trusted publisher for the
-  `fao-geoid` project, with the matching environment name.
+Publishing depends on settings outside the repository: a tag ruleset that lets only release
+maintainers create, update or delete `client-v*` tags, the `testpypi` and `pypi` GitHub environments
+(deploying only from those tags, `pypi` with a required reviewer), and `publish-client.yml`
+registered as a trusted publisher on both indexes with the matching environment name. GitHub creates
+a missing environment without protection, so check these rules before pushing a tag.
 
 To release the package (maintainers only):
 

@@ -4,8 +4,7 @@
   [ADR-007](ADR-007-identity-recipe-v2.md) (recipe v2, 2026-07-02): the UUIDv8 derivation and the
   freeze *discipline* stand unchanged; the frozen v1 recipe body this ADR describes was replaced by
   the engine-independent integer-lattice recipe, executed as exactly the identity-version event this
-  ADR defined. *(File deleted from the tree on 2026-06-22 and restored verbatim on 2026-07-02 — it
-  was only ever missing from the working tree, never from git history.)*
+  ADR defined.
 - **Supersedes:** the random-UUIDv7 geoid (RFC 9562 §6.2 monotonic minting)
 - **Implemented by:** migration `0004_deterministic_geoid`, `domain/identifiers.geoid_from_geom_hash`,
   `repositories/place_repo.insert_place`
@@ -27,7 +26,7 @@ be **deterministic**, so the same geometry resolves to the same geoid everywhere
 
 Make the geoid a **deterministic, content-addressed UUIDv8** (RFC 9562 §5.8): the first 16 bytes of
 the geometry's canonical SHA-256 `geom_hash`, with the version (8) and RFC 4122 variant bits stamped.
-It is computed **DB-side** in the arbiter CTE via `geoid_id_default(geom)` =
+It is computed **DB-side** in the arbiter CTE as
 `geoid_from_geom_hash(geoid_geom_hash_default(geom))`, from the **same** hash used for dedup, so
 identity and dedup are one fingerprint and cannot drift. `domain/identifiers.geoid_from_geom_hash` is
 a byte-identical Python mirror for tests/tooling; the DB value is authoritative.
@@ -48,7 +47,6 @@ UUIDv5 (name-based, SHA-1) is the more universally recognized "deterministic UUI
 
 ### Rejected alternatives
 
-- **UUIDv5 / SHA-1** — weaker hash, second hashing path, RFC-disfavored for SHA-256. (See above.)
 - **Raw SHA-256 string** — breaks `place.id`'s `uuid` type, every FK, and every OGC item URL.
 - **ULID / KSUID / Snowflake** — time/random, not deterministic.
 - **Geohash / S2 / H3** — identify a *cell/location*, not a specific polygon (different polygons collide).

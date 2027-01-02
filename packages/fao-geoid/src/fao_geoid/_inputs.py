@@ -84,9 +84,7 @@ def _position(value: object) -> list[float]:
         raise InvalidGeometryError(f"coordinates must be numbers, got {value!r}") from exc
     if not (math.isfinite(lon) and math.isfinite(lat)):
         raise InvalidGeometryError(f"coordinates must be finite numbers, got lon={lon}, lat={lat}")
-    # The server bounds latitude by the CRS area of use (PostGIS postgis_srs) and
-    # mirrors EPSG:4326's [-90, 90] in its schema; with no PostGIS here, the same
-    # value is written out. Longitude is cyclic and has no range check (ADR-012).
+    # Longitude is cyclic and has no range check (ADR-012).
     if not -90.0 <= lat <= 90.0:
         raise InvalidGeometryError(
             f"latitude out of range: lat={lat}, expected [-90.0, 90.0] "

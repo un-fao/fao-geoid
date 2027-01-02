@@ -5,10 +5,8 @@ Provenance is an append-only JSON object stored on the place. It records *who*
 minted it (``originating_instance``; the federation seam) — nothing else.
 Submitted GeoJSON ``properties`` are accepted (RFC 7946) but never persisted.
 
-Authority is deliberately NOT here: a claim of authority *over* a place belongs
-in the ``authority_assertion`` side table (append-only by design, not yet
-trigger-enforced — a schema stub today, no behaviour yet), never as a mutable
-column. This is what answers "anonymous yet authority-tracked" architecturally.
+Authority *over* a place is not provenance: it belongs in the ``authority_assertion``
+table (:mod:`geoid.models.stubs`).
 """
 
 from __future__ import annotations
@@ -19,12 +17,7 @@ PROV_SCHEMA = "geoid-prov/0.2"
 
 
 def build_provenance(*, created_by: str | None, originating_instance: str) -> dict[str, Any]:
-    """Build the canonical provenance object stored on ``place.provenance``.
-
-    Args:
-        created_by: Subject of the authenticated principal, or ``None`` for anon.
-        originating_instance: The minting instance id (federation seam).
-    """
+    """Build the canonical provenance object stored on ``place.provenance``."""
     return {
         "schema": PROV_SCHEMA,
         "created_by": created_by,
