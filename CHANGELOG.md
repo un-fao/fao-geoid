@@ -4,6 +4,28 @@ All notable changes to GeoID are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.14.4] - 2027-01-02
+
+Simpler and slightly faster request code. Valid requests get the same geoids,
+bodies and headers as before, apart from the new time limit below and the
+version number in `/health`, `openapi.json` and the ETags. There is no migration.
+
+### Added
+- A time limit for bulk uploads. Once the inserts of an upload have taken 120
+  seconds, the features not yet processed are listed in `rejected` with the new
+  reason `time_limit`. Send those again: the finished ones are stored.
+  `GEOID_BULK_TIME_LIMIT_MS` changes the limit, and `0` turns it off.
+
+### Changed
+- Uploads build the insert statement once and check a valid geometry only
+  against the type it names. Resolving by geoid reads only what it returns.
+- A MultiPolygon whose polygon has no rings is still refused with `422`. The
+  message now says `polygon has no rings`.
+- Each bulk upload that answers with a report logs one INFO line with its row
+  counts and the time spent on validation and SQL.
+- An inconsistent registry found by a single upload logs one error line instead
+  of two.
+
 ## [0.14.3] - 2027-01-02
 
 Less code, and no change for callers of the API: every answer stays the same
