@@ -4,6 +4,63 @@ All notable changes to GeoID are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.14.1] - 2027-01-02
+
+A release of fixes. Valid requests get the same geoids, bodies and headers as
+before. Only the version number changes, in `/health`, `openapi.json` and the
+ETags. There is no migration.
+
+### Security
+- A grant now works only for the first account that uses it. Two accounts with
+  the same verified email could both use an unclaimed grant when their first
+  requests overlapped. The second one now gets nothing from the grant. A grant
+  that is demoted during its first use gives only its new role, and a revoked
+  one gives none.
+- A collection always keeps an owner. Revoking or demoting two owners at the
+  same moment could leave none. The second request now gets `409`, or `403` if
+  its caller has just lost the owner role.
+- `bootstrap_db.py` and `dedup_vectors.py` no longer print any part of a
+  password from a connection string. They refuse a URL whose password holds a
+  raw `@` or `/`, and explain how to escape it.
+
+### Fixed
+- While the database starts, stops or refuses connections, or when a
+  connection is lost, requests answer `503` with `Retry-After: 5` instead of
+  `500`. So does the upload that the database cancels when two bulk uploads
+  deadlock. Sending the same upload again is safe. An instance that starts at
+  such a moment no longer crashes, `/health` answers `503`, and shutdown no
+  longer waits for a silent connection.
+- Input that JSON or the database cannot carry answers `422` instead of `500`:
+  `NaN`, an infinity, a broken Unicode character, or a feature `id` too long
+  for the index of a managed collection. A bulk upload rejects only the row
+  with the long `id`.
+- The bulk report describes the geometry type that was sent, not always
+  `Point`.
+- `geoid migrate` and `alembic` work from any folder and name each migration
+  on stderr. Without a `.env` in the current folder, the one next to
+  `alembic.ini` applies. A public collection name set there reaches migration
+  0012, and an invalid name stops the run.
+- `alembic upgrade --sql` across migration 0012 stops with a clear message
+  before it writes any SQL.
+- `bootstrap_db.py` accepts `?ssl=require` and a space in a password. It
+  refuses an application URL with `?user=`, `?database=` or a repeated
+  `?password=`.
+- `dedup_vectors.py --generate` refuses to replace a fixture that it cannot
+  read or that holds vectors the corpus lost, unless `--force` is given.
+  `--check` exits with 2 when it cannot parse the connection string.
+- The compose health check no longer passes while the database image is still
+  setting itself up.
+
+### Changed
+- Deploys run one at a time per environment, and the migrate job gets the name
+  of the public collection. Local notes and caches stay out of an image built
+  from a working folder.
+- Log lines: failed connections and lost transactions log one line without the
+  SQL, and the lines about a full server or connection pool name the route
+  instead of the path.
+- `fao-geoid` 0.3.1 documents timeouts and batching. Errors from batch calls
+  keep their original cause.
+
 ## [0.14.0] - 2026-12-21
 
 ### Added
