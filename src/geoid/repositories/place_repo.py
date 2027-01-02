@@ -214,7 +214,6 @@ async def insert_place(
 _READ_COLUMNS = """
     p.id AS geoid,
     c.slug AS collection_slug,
-    c.id AS collection_id,
     ST_AsGeoJSON(p.geom) AS geometry,
     p.external_id,
     p.provenance,
@@ -232,27 +231,19 @@ _LIST_COLUMNS = """
 """
 
 
+# The public resolvers answer with the geometry only, so they read nothing else.
+_PUBLIC_SELECT = "SELECT id AS geoid, ST_AsGeoJSON(geom) AS geometry FROM place"
+
+
 async def get_by_geoid(session: AsyncSession, geoid: uuid.UUID) -> dict[str, Any] | None:
-    stmt = text(
-        f"""
-        SELECT {_READ_COLUMNS}
-        FROM place p JOIN collection c ON c.id = p.collection_id
-        WHERE p.id = :geoid
-        """
-    )
+    stmt = text(f"{_PUBLIC_SELECT} WHERE id = :geoid")
     row = (await session.execute(stmt, {"geoid": geoid})).mappings().first()
     return dict(row) if row else None
 
 
 async def get_by_geoids(session: AsyncSession, geoids: list[uuid.UUID]) -> list[dict[str, Any]]:
     """Every existing row among ``geoids`` in ONE query, in no particular order."""
-    stmt = text(
-        f"""
-        SELECT {_READ_COLUMNS}
-        FROM place p JOIN collection c ON c.id = p.collection_id
-        WHERE p.id = ANY(:geoids)
-        """
-    )
+    stmt = text(f"{_PUBLIC_SELECT} WHERE id = ANY(:geoids)")
     rows = (await session.execute(stmt, {"geoids": geoids})).mappings().all()
     return [dict(row) for row in rows]
 

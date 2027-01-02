@@ -44,7 +44,7 @@ error, so the status is 200 even when nothing resolves.
 Like `GET /{geoid}`, the route declares no principal dependency: authentication cannot change its
 status, body or side effects (ADR-009 §4). It sets no cache headers.
 
-The lookup is one query, `WHERE p.id = ANY(:geoids)` on the primary key.
+The lookup is one query, `WHERE id = ANY(:geoids)` on the primary key.
 
 ### 4. Its own cap, `GEOID_BULK_RESOLVE_MAX_GEOIDS`
 

@@ -85,7 +85,6 @@ def _rich_row() -> dict:
             "originating_instance": "test-instance",
         },
         "originating_instance": "test-instance",
-        "collection_id": uuid.UUID("019e0000-0000-7000-8000-00000000000c"),
     }
 
 

@@ -11,6 +11,8 @@ import uuid
 
 import pytest
 
+from geoid.repositories import place_repo
+
 pytestmark = pytest.mark.integration
 
 
@@ -121,3 +123,12 @@ async def test_exactly_at_cap_succeeds_and_one_over_is_413(capped_client):
     assert body["count"] == 3
     assert body["limit"] == 2
     assert "GEOID_BULK_RESOLVE_MAX_GEOIDS" in body["message"]
+
+
+async def test_public_resolvers_read_only_the_id_and_the_geometry(client, session):
+    (geoid,) = await _mint(client, _square(0, 0))
+
+    row = await place_repo.get_by_geoid(session, uuid.UUID(geoid))
+
+    assert row.keys() == {"geoid", "geometry"}
+    assert await place_repo.get_by_geoids(session, [uuid.UUID(geoid)]) == [row]
