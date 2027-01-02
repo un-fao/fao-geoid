@@ -4,6 +4,25 @@ All notable changes to GeoID are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.14.3] - 2027-01-02
+
+Less code, and no change for callers of the API: every answer stays the same
+apart from the version number in `/health`, `openapi.json` and the ETags. There
+is no migration.
+
+### Changed
+- `alembic revision --autogenerate` is refused. Most tables no longer have a
+  model, so it would propose to drop them. `alembic upgrade`, offline SQL and
+  `geoid migrate` work as before.
+- The image no longer presets `PORT` and `HOST`. The server uses 8000 and
+  0.0.0.0 when they are not set, and still reads them when they are.
+- A dry run of `bootstrap_db.py` lists only the steps that would run. The
+  operator scripts keep their options and exit codes, and some of their
+  messages are shorter.
+
+### Removed
+- The `geoalchemy2` dependency, and code that nothing used.
+
 ## [0.14.2] - 2027-01-02
 
 One fix for clients that ask for JSON first. Every other request gets the same
