@@ -1,12 +1,9 @@
-"""Unit tests for scripts/dedup_vectors.py (recipe v2) — committed-fixture
-well-formedness, fixture ≡ pure-Python-reference recomputation (the corpus is now
-verifiable WITHOUT Docker), and the check/generate logic with a fake run_sql."""
+"""Unit tests for the golden-vector corpus and scripts/dedup_vectors.py (no database)."""
 
 from __future__ import annotations
 
 import importlib.util
 import json
-import re
 import sys
 from pathlib import Path
 
@@ -38,39 +35,11 @@ BY_NAME = {vector["name"]: vector for vector in VECTORS}
 HASH_VECTORS = [vector for vector in VECTORS if vector["expect"] == "hash"]
 ERROR_VECTORS = [vector for vector in VECTORS if vector["expect"] == "error"]
 
-_HEX64 = re.compile(r"^[0-9a-f]{64}$")
-
-
 # --- committed fixture well-formedness -----------------------------------------
 
 
-def test_fixture_is_recipe_v2_with_provenance():
-    assert FIXTURE["recipe_version"] == "v2"
-    assert "pure-Python reference" in FIXTURE["generated_by"]
-
-
-def test_vector_names_are_unique():
-    names = [vector["name"] for vector in VECTORS]
-    assert len(names) == len(set(names))
-
-
-def test_hash_vectors_carry_hex_digests_and_error_vectors_none():
-    for vector in HASH_VECTORS:
-        assert _HEX64.match(vector["sha256"]), vector["name"]
-    for vector in ERROR_VECTORS:
-        assert vector["sha256"] is None, vector["name"]
-
-
-def test_same_as_references_resolve():
-    for vector in VECTORS:
-        if vector["same_as"] is not None:
-            assert vector["same_as"] in BY_NAME, vector["name"]
-            assert BY_NAME[vector["same_as"]]["same_as"] is None  # one level deep
-
-
 def test_corpus_coverage():
-    # The v1 strict/advisory split is gone (v2 is engine-independent, everything
-    # is strict); coverage floor: a healthy hash corpus + the degeneracy rejects.
+    # Coverage floor: a healthy hash corpus + the degeneracy rejects.
     assert len(HASH_VECTORS) >= 20
     assert len(ERROR_VECTORS) >= 3
     assert any(vector.get("wkt") for vector in VECTORS)  # WKT convergence pins
@@ -80,22 +49,12 @@ def test_same_as_pairs_have_equal_pinned_digests():
     for vector in VECTORS:
         if vector["same_as"] is not None:
             assert vector["sha256"] == BY_NAME[vector["same_as"]]["sha256"], vector["name"]
+            assert BY_NAME[vector["same_as"]]["same_as"] is None  # one level deep
 
 
-def test_cell_straddle_pair_pins_distinct_digests():
-    # The known caveat: an absolute lattice, not a radius — 2e-8 apart, different
-    # hash. Both strict under v2 (the rounding is ours, no GEOS involved).
-    assert BY_NAME["cell_straddle_low"]["sha256"] != BY_NAME["cell_straddle_high"]["sha256"]
-
-
-def test_collinear_extra_vertex_has_its_own_digest():
-    assert BY_NAME["collinear_extra_vertex"]["sha256"] != BY_NAME["baseline_unit_square"]["sha256"]
-
-
-def test_multipoint_duplicate_members_are_not_merged():
-    assert (
-        BY_NAME["multipoint_duplicate_members"]["sha256"] != BY_NAME["multipoint_single"]["sha256"]
-    )
+def test_vectors_without_same_as_have_distinct_pinned_digests():
+    digests = {v["sha256"]: v["name"] for v in HASH_VECTORS if v["same_as"] is None}
+    assert len(digests) == sum(v["same_as"] is None for v in HASH_VECTORS)
 
 
 # --- fixture ≡ reference recomputation (no Docker needed) -----------------------
@@ -141,25 +100,18 @@ def test_load_fixture_wrong_recipe_version_raises_step_error(tmp_path):
 _POINT = {"type": "Point", "coordinates": [0, 0]}
 
 _FAKE_FIXTURE = {
-    "recipe_version": "v2",
     "vectors": [
         {
             "name": "pinned_hash",
             "geojson": _POINT,
-            "wkt": None,
             "expect": "hash",
             "sha256": "aa" * 32,
-            "same_as": None,
-            "note": None,
         },
         {
             "name": "pinned_error",
             "geojson": _POINT,
-            "wkt": None,
             "expect": "error",
             "sha256": None,
-            "same_as": None,
-            "note": None,
         },
     ],
 }

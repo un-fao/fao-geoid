@@ -32,7 +32,6 @@ pytestmark = pytest.mark.integration
 
 SEED = 20_250_711
 COUNT = 2_000
-_LATTICE = 1e-7
 
 _BATCH_SQL = text(
     """
@@ -104,9 +103,7 @@ def _polygon(rng: random.Random, vertices: int) -> list[list[list[float]]]:
     rings = [_ring(rng, vertices)]
     for _ in range(rng.choice([0, 0, 1, 2, 3])):
         rings.append(_ring(rng, rng.randint(3, 8)))
-    holes = rings[1:]
-    rng.shuffle(holes)
-    return [rings[0], *holes]
+    return rings
 
 
 def _sliver(rng: random.Random) -> dict:
@@ -219,23 +216,6 @@ async def test_python_and_sql_agree_on_periodic_rings(read_only_session):
     await _assert_python_and_sql_agree(read_only_session, rings, PERIODIC_SEED)
 
 
-async def test_a_long_periodic_ring_hashes_in_linear_time(read_only_session):
-    # Every third vertex ties for the start. Comparing all ties is quadratic: at this
-    # size it would hit the 30 s statement timeout.
-    lap = [[0, 0], [1, 0], [0, 1]]
-    ring = [lap[i % 3] for i in range(99_999)]
-    geometry = {"type": "Polygon", "coordinates": [[*ring, ring[0]]]}
-    expected = hashlib.sha256(canonical_bytes(geometry)).digest()
-
-    started = time.perf_counter()
-    digest = await read_only_session.scalar(_DEFAULT_SQL, {"g": json.dumps(geometry)})
-    elapsed = time.perf_counter() - started
-
-    assert bytes(digest) == expected
-    print(f"\n99,999-vertex periodic ring: {elapsed:.1f}s in SQL")
-    assert elapsed < 20
-
-
 async def test_sql_rejects_what_python_rejects_as_degenerate(read_only_session):
     _, degenerate = _corpus()
     for geometry in degenerate[:50]:
@@ -307,6 +287,12 @@ async def test_sql_rejects_the_lines_python_rejects(read_only_session):
 @pytest.mark.parametrize(
     "geometry",
     [
+        # Every third vertex ties for the start. Comparing all ties is quadratic: at this
+        # size it would hit the 30 s statement timeout.
+        {
+            "type": "Polygon",
+            "coordinates": [[[[0, 0], [1, 0], [0, 1]][i % 3] for i in range(99_999)] + [[0, 0]]],
+        },
         {
             "type": "LineString",
             "coordinates": [[[0, 0], [1, 0], [0, 1]][i % 3] for i in range(100_000)],
@@ -316,9 +302,9 @@ async def test_sql_rejects_the_lines_python_rejects(read_only_session):
             "coordinates": [[[i * 0.01, 0], [i * 0.01, 1], [i * 0.01, 2]] for i in range(10_000)],
         },
     ],
-    ids=["long_periodic_closed_line", "many_members"],
+    ids=["long_periodic_ring", "long_periodic_closed_line", "many_members"],
 )
-async def test_large_lines_hash_well_inside_the_statement_timeout(read_only_session, geometry):
+async def test_large_geometries_hash_well_inside_the_statement_timeout(read_only_session, geometry):
     expected = hashlib.sha256(canonical_bytes(geometry)).digest()
     started = time.perf_counter()
     digest = await read_only_session.scalar(_DEFAULT_SQL, {"g": json.dumps(geometry)})

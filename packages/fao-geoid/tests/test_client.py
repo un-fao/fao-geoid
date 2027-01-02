@@ -97,9 +97,6 @@ def client(api):
         yield Client(BASE, http_client=http, chunk_size=2)
 
 
-# --- register --------------------------------------------------------------
-
-
 def test_register_sends_only_type_geometry_and_id_and_matches_offline_mint(client, api):
     feature = {
         "type": "Feature",
@@ -154,9 +151,6 @@ def test_register_rejects_locally_without_a_request(client, api, value):
     assert api.requests == []
 
 
-# --- register_many ---------------------------------------------------------
-
-
 def test_register_many_maps_indices_across_chunks_and_local_rejects(client, api):
     values = [_point(0), BAD, _point(2), _point(3), _point(4)]
 
@@ -171,26 +165,6 @@ def test_register_many_maps_indices_across_chunks_and_local_rejects(client, api)
     assert report["rejected"][0]["reason"] == "schema_invalid"
     assert "latitude out of range" in report["rejected"][0]["detail"]
     assert [len(b["features"]) for b in api.bodies()] == [1, 2, 1]
-
-
-def test_register_many_maps_server_rejections_back_to_input_positions(client, api):
-    api.script.append(
-        httpx.Response(
-            200,
-            json={
-                "summary": {"received": 2, "accepted": 1, "rejected": 1},
-                "accepted": [{"index": 0, "geoid": "g", "uri": "u", "external_id": None}],
-                "rejected": [
-                    {"index": 1, "reason": "invalid_geometry", "detail": "x", "external_id": None}
-                ],
-            },
-        )
-    )
-
-    report = client.register_many([_point(0), _point(1), BAD])
-
-    assert [r["index"] for r in report["rejected"]] == [1, 2]
-    assert [r["reason"] for r in report["rejected"]] == ["invalid_geometry", "schema_invalid"]
 
 
 def test_register_many_maps_server_indices_past_a_local_reject_in_the_same_chunk(api):
@@ -208,13 +182,14 @@ def test_register_many_maps_server_indices_past_a_local_reject_in_the_same_chunk
     )
     with httpx.Client(transport=httpx.MockTransport(api)) as http:
         report = Client(BASE, http_client=http, chunk_size=3).register_many(
-            [BAD, _point(1), _point(2)]
+            [BAD, _point(1), _point(2), BAD]
         )
 
     assert [r["index"] for r in report["accepted"]] == [1]
     assert [(r["index"], r["reason"]) for r in report["rejected"]] == [
         (0, "schema_invalid"),
         (2, "invalid_geometry"),
+        (3, "schema_invalid"),  # the next chunk
     ]
 
 
@@ -228,17 +203,6 @@ def test_register_many_prepares_each_input_before_reading_the_next(client, api):
     client.register_many(reused())
 
     assert [f["geometry"]["coordinates"] for f in api.bodies()[0]["features"]] == [[1, 1], [2, 2]]
-
-
-def test_register_many_non_json_success_carries_offset_and_partial(client, api):
-    api.script += [None, httpx.Response(200, text="<html>proxy</html>")]
-
-    with pytest.raises(APIError) as info:
-        client.register_many([_point(0), _point(1), _point(2)])
-
-    assert info.value.status == 200
-    assert info.value.offset == 2
-    assert info.value.partial["summary"]["accepted"] == 2
 
 
 def test_register_404_is_an_api_error_not_a_missing_geoid(client, api):
@@ -267,28 +231,6 @@ def test_register_404_is_an_api_error_not_a_missing_geoid(client, api):
 def test_base_url_is_an_origin_and_path_prefix_only(base_url):
     with pytest.raises(ValueError, match="base_url"):
         Client(base_url)
-
-
-@pytest.mark.parametrize(
-    ("call", "reply"),
-    [
-        (lambda c: c.register(SQUARE), httpx.Response(201, json={"detail": "login required"})),
-        (
-            lambda c: c.resolve(str(mint(SQUARE)), format="wkt"),
-            httpx.Response(200, json={"detail": "login required"}),
-        ),
-        (
-            lambda c: c.resolve(str(mint(SQUARE))),
-            httpx.Response(200, json={"detail": "login required"}),
-        ),
-    ],
-    ids=["register", "resolve_wkt", "resolve_geojson"],
-)
-def test_a_success_reply_of_the_wrong_shape_is_an_api_error(client, api, call, reply):
-    api.script.append(reply)
-
-    with pytest.raises(APIError, match="unexpected reply"):
-        call(client)
 
 
 @pytest.mark.parametrize(
@@ -330,17 +272,19 @@ def test_register_many_rejects_reply_indices_that_do_not_cover_the_chunk(
 @pytest.mark.parametrize(
     "body",
     [
-        {"type": "FeatureCollection", "features": [], "not_found": "abc"},
         {"type": "FeatureCollection", "features": ["x"], "not_found": []},
-        {"type": "FeatureCollection", "features": {}, "not_found": []},
+        {"type": "FeatureCollection", "features": None, "not_found": []},
+        {"type": "FeatureCollection", "features": [], "not_found": "abc"},
+        {"detail": "login required"},
     ],
-    ids=["not_found_string", "feature_not_object", "features_not_list"],
+    ids=["feature_not_object", "features_null", "not_found_string", "missing_keys"],
 )
 def test_resolve_many_rejects_a_malformed_reply(client, api, body):
     api.script.append(httpx.Response(200, json=body))
 
-    with pytest.raises(APIError, match="unexpected reply"):
+    with pytest.raises(APIError, match="unexpected reply") as info:
         client.resolve_many([uuid.uuid4()])
+    assert info.value.offset == 0
 
 
 def test_resolve_many_rejects_a_reply_that_does_not_partition_the_chunk(client, api):
@@ -396,6 +340,7 @@ def test_resolve_rejects_a_malformed_feature(client, api, feature):
 
 def test_register_rejects_a_reply_without_a_geoid(client, api):
     api.script += [
+        httpx.Response(201, json={"detail": "login required"}),
         httpx.Response(201, json={"geoid": None, "uri": "u", "external_id": None}),
         httpx.Response(
             200,
@@ -403,8 +348,9 @@ def test_register_rejects_a_reply_without_a_geoid(client, api):
         ),
     ]
 
-    with pytest.raises(APIError, match="unexpected reply"):
-        client.register(SQUARE)
+    for _ in range(2):
+        with pytest.raises(APIError, match="unexpected reply"):
+            client.register(SQUARE)
     with pytest.raises(APIError, match="unexpected reply"):
         client.register_many([SQUARE])
 
@@ -474,47 +420,40 @@ def test_a_raise_for_status_hook_still_retries(raising_client, api):
     assert len(api.requests) == 2
 
 
-def test_register_many_wrong_shape_reply_carries_offset_and_partial(client, api):
-    api.script += [None, httpx.Response(200, json={"detail": "login required"})]
-
-    with pytest.raises(APIError) as info:
-        client.register_many([_point(0), _point(1), _point(2)])
-
-    assert info.value.offset == 2
-    assert info.value.partial["summary"]["accepted"] == 2
-
-
-def test_resolve_many_wrong_shape_reply_carries_offset(client, api):
-    api.script.append(httpx.Response(200, json={"detail": "login required"}))
-
-    with pytest.raises(APIError) as info:
-        client.resolve_many([uuid.uuid4()])
-
-    assert info.value.offset == 0
-
-
-def test_register_many_undecodable_reply_carries_offset_and_partial(client, api):
-    api.script += [None, httpx.DecodingError("bad gzip")]
+@pytest.mark.parametrize(
+    ("failures", "requests"),
+    [
+        ([httpx.DecodingError("bad gzip")], 2),  # not retried
+        ([httpx.ReadTimeout("slow")] * 3, 4),
+    ],
+    ids=["undecodable", "timeout"],
+)
+def test_register_many_transport_error_carries_offset_and_partial(client, api, failures, requests):
+    api.script += [None, *failures]
 
     with pytest.raises(TransportError) as info:
         client.register_many([_point(0), _point(1), _point(2)])
 
     assert info.value.offset == 2
-    assert len(api.requests) == 2  # a decoding error is not retried
+    assert info.value.partial["summary"]["accepted"] == 2
+    assert isinstance(info.value.__cause__, type(failures[0]))
+    assert len(api.requests) == requests
 
 
 @pytest.mark.parametrize(
     ("retry_after", "expected"),
-    [("5", 5.0), ("600", 60.0), ("soon", None)],
-    ids=["seconds", "capped", "invalid_falls_back"],
+    [("5", 5.0), ("600", 60.0), ("soon", None), (None, None)],
+    ids=["seconds", "capped", "invalid_falls_back", "missing_falls_back"],
 )
 def test_429_waits_for_retry_after(client, api, monkeypatch, retry_after, expected):
     sleeps: list[float] = []
     monkeypatch.setattr("fao_geoid._client.time.sleep", sleeps.append)
-    api.script.append(httpx.Response(429, headers={"Retry-After": retry_after}))
+    headers = {"Retry-After": retry_after} if retry_after else {}
+    api.script.append(httpx.Response(429, headers=headers))
 
     client.register(SQUARE)
 
+    assert len(api.requests) == 2
     if expected is None:
         assert 0 < sleeps[0] <= 0.5
     else:
@@ -560,30 +499,25 @@ def test_empty_batches_make_no_request(client, api):
     assert api.requests == []
 
 
-def test_register_many_failure_carries_offset_and_committed_partial(client, api):
-    api.script += [None, httpx.Response(422, json={"detail": "bad"})]
+@pytest.mark.parametrize(
+    "reply",
+    [
+        httpx.Response(422, json={"detail": "bad"}),
+        httpx.Response(200, text="<html>proxy</html>"),
+        httpx.Response(200, json={"detail": "login required"}),
+    ],
+    ids=["error_status", "not_json", "wrong_shape"],
+)
+def test_register_many_failure_carries_offset_and_committed_partial(client, api, reply):
+    api.script += [None, reply]
 
     with pytest.raises(APIError) as info:
         client.register_many([_point(0), _point(1), _point(2), _point(3)])
 
-    assert info.value.status == 422
+    assert info.value.status == reply.status_code
     assert info.value.offset == 2
     assert info.value.partial["summary"] == {"received": 2, "accepted": 2, "rejected": 0}
     assert [r["index"] for r in info.value.partial["accepted"]] == [0, 1]
-
-
-def test_register_many_timeout_carries_offset_and_partial(client, api):
-    api.script += [None] + [httpx.ReadTimeout("slow")] * 3
-
-    with pytest.raises(TransportError) as info:
-        client.register_many([_point(0), _point(1), _point(2)])
-
-    assert info.value.offset == 2
-    assert info.value.partial["summary"]["accepted"] == 2
-    assert isinstance(info.value.__cause__, httpx.ReadTimeout)
-
-
-# --- resolve ---------------------------------------------------------------
 
 
 def test_resolve_returns_the_feature_or_wkt(client, api):
@@ -641,17 +575,6 @@ def test_resolve_many_error_offset_is_the_original_input_position(client, api):
     assert info.value.__cause__ is None
 
 
-# --- retries ---------------------------------------------------------------
-
-
-def test_429_then_success_makes_two_requests(client, api):
-    api.script.append(httpx.Response(429))
-
-    client.register(SQUARE)
-
-    assert len(api.requests) == 2
-
-
 @pytest.mark.parametrize("status", [413, 422, 400, 500])
 def test_non_retryable_status_makes_one_request(client, api, status):
     api.script.append(httpx.Response(status, json={"detail": "no"}))
@@ -686,9 +609,6 @@ def test_transport_error_then_success(client, api):
 
     assert client.register(SQUARE)["geoid"] == str(mint(SQUARE))
     assert len(api.requests) == 2
-
-
-# --- construction and ownership --------------------------------------------
 
 
 @pytest.mark.parametrize("chunk_size", [0, 4001])

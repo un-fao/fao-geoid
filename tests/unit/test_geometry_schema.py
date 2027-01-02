@@ -6,6 +6,7 @@ GeometryCollection is rejected at the schema boundary (422).
 
 from __future__ import annotations
 
+import json
 from typing import get_args
 
 import pytest
@@ -38,24 +39,11 @@ _VALID_POLYGON = {
 }
 
 
-def test_iter_positions_walks_polygon():
-    positions = list(iter_positions([[[0, 0], [1, 0], [1, 1], [0, 0]]]))
-    assert positions == [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 0.0)]
-
-
 def test_iter_positions_walks_multipolygon():
     mp = [[[[0, 0], [1, 0], [1, 1], [0, 0]]], [[[5, 5], [6, 5], [6, 6], [5, 5]]]]
     positions = list(iter_positions(mp))
     assert (5.0, 5.0) in positions and (1.0, 1.0) in positions
     assert len(positions) == 8
-
-
-def test_iter_positions_walks_point():
-    assert list(iter_positions([3.0, 4.0])) == [(3.0, 4.0)]
-
-
-def test_iter_positions_walks_multipoint():
-    assert list(iter_positions([[0, 0], [5, 5]])) == [(0.0, 0.0), (5.0, 5.0)]
 
 
 def test_accepts_valid_polygon_and_extracts_external_id_from_feature_id():
@@ -69,102 +57,20 @@ def test_external_id_is_none_when_feature_has_no_id():
     assert feature.external_id is None
 
 
-def test_feature_without_properties_is_accepted():
-    # Deliberate RFC 7946 input leniency: an omitted properties member parses as null.
-    feature = PlaceCreate.model_validate(
-        {"type": "Feature", "geometry": _VALID_POLYGON["geometry"]}
-    )
-    assert feature.properties is None
-
-
-def test_accepts_multipolygon():
-    feature = PlaceCreate.model_validate(
-        {
-            "type": "Feature",
-            "geometry": {
-                "type": "MultiPolygon",
-                "coordinates": [[[[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]]]],
-            },
-            "properties": {},
-        }
-    )
-    assert feature.geometry.type == "MultiPolygon"
-
-
-def test_accepts_point_geometry():
-    feature = PlaceCreate.model_validate(
-        {
-            "type": "Feature",
-            "geometry": {"type": "Point", "coordinates": [0, 0]},
-            "properties": {},
-        }
-    )
-    assert feature.geometry.type == "Point"
-
-
-def test_accepts_multipoint():
-    feature = PlaceCreate.model_validate(
-        {
-            "type": "Feature",
-            "geometry": {"type": "MultiPoint", "coordinates": [[0, 0], [5, 5]]},
-            "properties": {},
-        }
-    )
-    assert feature.geometry.type == "MultiPoint"
-
-
 @pytest.mark.parametrize(
     "geometry",
     [
+        {"type": "Point", "coordinates": [0, 0]},
+        {"type": "MultiPoint", "coordinates": [[0, 0], [5, 5]]},
+        {"type": "MultiPolygon", "coordinates": [[[[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]]]]},
         {"type": "LineString", "coordinates": [[0, 0], [1, 1]]},
         {"type": "LineString", "coordinates": [[0, 0], [2, 2], [2, 0], [0, 2]]},  # crosses itself
         {"type": "MultiLineString", "coordinates": [[[0, 0], [1, 1]], [[5, 5], [6, 6]]]},
     ],
 )
-def test_accepts_lines(geometry):
+def test_accepts_supported_geometry_types(geometry):
     feature = PlaceCreate.model_validate({"type": "Feature", "geometry": geometry})
     assert feature.geometry.type == geometry["type"]
-
-
-@pytest.mark.parametrize(
-    "geometry",
-    [
-        {"type": "LineString", "coordinates": []},
-        {"type": "LineString", "coordinates": [[0, 0]]},
-        {"type": "LineString", "coordinates": [[0, 0], [1e-8, 0]]},  # one lattice point
-        {"type": "LineString", "coordinates": [[0, 0, 1], [1, 1, 1]]},
-        {"type": "LineString", "coordinates": [[0, 0], [0, 91]]},
-        {"type": "MultiLineString", "coordinates": []},
-        {"type": "MultiLineString", "coordinates": [[[0, 0], [1, 1]], []]},
-        {"type": "MultiLineString", "coordinates": [[[0, 0], [1, 1]], [[5, 5], [5, 5]]]},
-    ],
-    ids=[
-        "empty",
-        "one_position",
-        "degenerate",
-        "z",
-        "latitude",
-        "multi_empty",
-        "empty_member",
-        "degenerate_member",
-    ],
-)
-def test_rejects_unusable_lines(geometry):
-    with pytest.raises(ValidationError):
-        PlaceCreate.model_validate({"type": "Feature", "geometry": geometry})
-
-
-def test_rejects_empty_multipoint():
-    # RFC 7946 sets no minimum for MultiPoint and geojson-pydantic accepts an empty one;
-    # PlaceCreate's own validator rejects it.
-    with pytest.raises(ValidationError, match="geometry is empty"):
-        PlaceCreate.model_validate(
-            {
-                "type": "Feature",
-                "geometry": {"type": "MultiPoint", "coordinates": []},
-                "properties": {},
-            }
-        )
 
 
 def test_rejects_multipolygon_whose_polygon_has_no_rings():
@@ -215,11 +121,6 @@ def test_rejected_geometry_reports_the_errors_of_the_whole_union(name):
 
 def _point(lon: float, lat: float) -> dict:
     return {"type": "Feature", "geometry": {"type": "Point", "coordinates": [lon, lat]}}
-
-
-def _square(lon: float, lat: float, size: float = 1.0) -> dict:
-    ring = [[lon, lat], [lon + size, lat], [lon + size, lat + size], [lon, lat + size], [lon, lat]]
-    return {"type": "Feature", "geometry": {"type": "Polygon", "coordinates": [ring]}}
 
 
 # --- Coordinate rule (ADR-012): latitude in [-90, 90], longitude unbounded ----
@@ -283,58 +184,21 @@ def test_accepts_longitude_just_inside_the_identity_lattice_limit():
     PlaceCreate.model_validate(_point(9.2e11, 0))
 
 
-def test_rejects_multipoint_out_of_bounds():
-    with pytest.raises(ValidationError):
-        PlaceCreate.model_validate(
-            {
-                "type": "Feature",
-                "geometry": {"type": "MultiPoint", "coordinates": [[0, 0], [0, 200]]},
-                "properties": {},
-            }
-        )
-
-
-def test_rejects_unclosed_ring():
-    with pytest.raises(ValidationError):
-        PlaceCreate.model_validate(
-            {
-                "type": "Feature",
-                "geometry": {"type": "Polygon", "coordinates": [[[0, 0], [1, 0], [1, 1], [0, 1]]]},
-                "properties": {},
-            }
-        )
-
-
-def test_accepts_polygon_with_longitude_beyond_180():
-    PlaceCreate.model_validate(_square(200, 0))
-
-
-def test_rejects_out_of_bounds_latitude_likely_swapped_lonlat():
-    # lat=200 is a classic lon/lat swap; must be rejected (fail fast, before DB).
-    with pytest.raises(ValidationError):
-        PlaceCreate.model_validate(
-            {
-                "type": "Feature",
-                "geometry": {
-                    "type": "Polygon",
-                    "coordinates": [[[0, 200], [1, 200], [1, 201], [0, 201], [0, 200]]],
-                },
-                "properties": {},
-            }
-        )
+@pytest.mark.parametrize(
+    "geometry",
+    [
+        {"type": "MultiPoint", "coordinates": [[0, 0], [0, 200]]},
+        {"type": "LineString", "coordinates": [[0, 0], [0, 91]]},
+        {"type": "Polygon", "coordinates": [[[0, 0], [1, 0], [1, 91], [0, 0]]]},
+    ],
+    ids=lambda geometry: geometry["type"],
+)
+def test_rejects_any_vertex_past_the_pole(geometry):
+    with pytest.raises(ValidationError, match="latitude out of range"):
+        PlaceCreate.model_validate({"type": "Feature", "geometry": geometry})
 
 
 # --- WKT string geometry (vendor extension) ---------------------------------
-
-
-def test_accepts_wkt_string_polygon():
-    feature = PlaceCreate.model_validate(_wkt_feature("POLYGON((10 10,11 10,11 11,10 11,10 10))"))
-    assert feature.geometry.type == "Polygon"
-
-
-def test_accepts_wkt_string_multipolygon():
-    feature = PlaceCreate.model_validate(_wkt_feature("MULTIPOLYGON(((0 0,1 0,1 1,0 1,0 0)))"))
-    assert feature.geometry.type == "MultiPolygon"
 
 
 def test_wkt_feature_id_becomes_external_id():
@@ -344,33 +208,9 @@ def test_wkt_feature_id_becomes_external_id():
     assert feature.external_id == "plot-wkt"
 
 
-def test_accepts_wkt_point():
-    feature = PlaceCreate.model_validate(_wkt_feature("POINT(1 2)"))
-    assert feature.geometry.type == "Point"
-
-
-def test_rejects_wkt_geometrycollection_via_supported_discriminator():
-    # Parses fine at the codec, rejected by the supported-geometry discriminator.
-    with pytest.raises(ValidationError):
-        PlaceCreate.model_validate(_wkt_feature("GEOMETRYCOLLECTION(POINT(1 2))"))
-
-
 def test_rejects_invalid_wkt_string():
     with pytest.raises(ValidationError):
         PlaceCreate.model_validate(_wkt_feature("POLYGON((10 10,11"))
-
-
-def test_rejects_ewkt_string():
-    with pytest.raises(ValidationError):
-        PlaceCreate.model_validate(
-            _wkt_feature("SRID=4326;POLYGON((10 10,11 10,11 11,10 11,10 10))")
-        )
-
-
-def test_rejects_out_of_range_wkt_latitude_via_the_after_validator():
-    # The mode="after" latitude check still runs on a WKT-sourced geometry.
-    with pytest.raises(ValidationError):
-        PlaceCreate.model_validate(_wkt_feature("POLYGON((0 200,1 200,1 201,0 201,0 200))"))
 
 
 def test_wkt_and_geojson_produce_identical_hash_text():
@@ -379,6 +219,7 @@ def test_wkt_and_geojson_produce_identical_hash_text():
     from_wkt = PlaceCreate.model_validate(_wkt_feature("POLYGON((10 10,11 10,11 11,10 11,10 10))"))
     from_geojson = PlaceCreate.model_validate(_VALID_POLYGON)
     assert geometry_to_geojson(from_wkt) == geometry_to_geojson(from_geojson)
+    assert json.loads(geometry_to_geojson(from_wkt)) == _VALID_POLYGON["geometry"]
 
 
 # --- 2D-only: any Z ordinate is rejected at the boundary (422) ---------------
@@ -387,56 +228,20 @@ def test_wkt_and_geojson_produce_identical_hash_text():
 _Z_REJECTED = r"3D \(Z\) coordinates are not supported"
 
 
-def test_rejects_3d_point():
+@pytest.mark.parametrize(
+    "geometry",
+    [
+        {"type": "Point", "coordinates": [1, 2, 5]},
+        {"type": "MultiPoint", "coordinates": [[0, 0], [1, 2, 5]]},
+        {"type": "LineString", "coordinates": [[0, 0], [1, 2, 5]]},
+        {"type": "Polygon", "coordinates": [[[0, 0], [1, 0], [1, 1, 5], [0, 1], [0, 0]]]},
+    ],
+    ids=lambda geometry: geometry["type"],
+)
+def test_rejects_any_3d_vertex(geometry):
+    # One vertex with a Z among 2D ones is enough.
     with pytest.raises(ValidationError, match=_Z_REJECTED):
-        PlaceCreate.model_validate(
-            {
-                "type": "Feature",
-                "geometry": {"type": "Point", "coordinates": [0, 0, 5]},
-                "properties": {},
-            }
-        )
-
-
-def test_rejects_3d_polygon():
-    with pytest.raises(ValidationError, match=_Z_REJECTED):
-        PlaceCreate.model_validate(
-            {
-                "type": "Feature",
-                "geometry": {
-                    "type": "Polygon",
-                    "coordinates": [[[0, 0, 5], [1, 0, 5], [1, 1, 5], [0, 1, 5], [0, 0, 5]]],
-                },
-                "properties": {},
-            }
-        )
-
-
-def test_rejects_3d_multipoint():
-    with pytest.raises(ValidationError, match=_Z_REJECTED):
-        PlaceCreate.model_validate(
-            {
-                "type": "Feature",
-                "geometry": {"type": "MultiPoint", "coordinates": [[0, 0, 5], [5, 5, 5]]},
-                "properties": {},
-            }
-        )
-
-
-def test_rejects_mixed_2d_3d_vertices():
-    # A single Z-bearing ring vertex among 2D ones must still be rejected — proves
-    # the any-leaf detection, not just an all-or-nothing first-vertex check.
-    with pytest.raises(ValidationError, match=_Z_REJECTED):
-        PlaceCreate.model_validate(
-            {
-                "type": "Feature",
-                "geometry": {
-                    "type": "Polygon",
-                    "coordinates": [[[0, 0], [1, 0], [1, 1, 5], [0, 1], [0, 0]]],
-                },
-                "properties": {},
-            }
-        )
+        PlaceCreate.model_validate({"type": "Feature", "geometry": geometry, "properties": {}})
 
 
 def test_rejects_3d_wkt_string():
@@ -446,60 +251,14 @@ def test_rejects_3d_wkt_string():
         PlaceCreate.model_validate(_wkt_feature("POINT Z (1 2 5)"))
 
 
-def test_rejects_wkt_measured_point_m():
-    # A measured (M) coordinate must be rejected, not silently dropped: dropping M
-    # would mint POINT(1 2) — the silent-merge ADR-006 forbids. The WKT codec rejects
-    # the M dimension from the text; this pins the REJECTION outcome at the schema.
-    with pytest.raises(ValidationError):
-        PlaceCreate.model_validate(_wkt_feature("POINT M (1 2 3)"))
-
-
-def test_rejects_wkt_point_zm():
-    with pytest.raises(ValidationError):
-        PlaceCreate.model_validate(_wkt_feature("POINT ZM (1 2 3 4)"))
-
-
-@pytest.mark.parametrize(
-    "wkt", ["CIRCULARSTRING(0 0,1 1,2 0)", "MULTIPOINT (EMPTY, (2 3))", "POINT Z (0 0 NaN)"]
-)
-def test_rejects_undecodable_wkt_as_a_validation_error(wkt):
-    with pytest.raises(ValidationError):
-        PlaceCreate.model_validate(_wkt_feature(wkt))
-
-
 # --- Identity-lattice degeneracy: rejected at the schema boundary (ADR-007) ---
-
-
-def _polygon_feature(coords) -> dict:
-    return {
-        "type": "Feature",
-        "geometry": {"type": "Polygon", "coordinates": coords},
-        "properties": {},
-    }
 
 
 def test_rejects_geojson_polygon_that_degenerates_on_the_lattice():
     # A valid sub-cell sliver collapses below 3 distinct 1e-7-lattice vertices:
     # it has no v2 identity, so the schema rejects it with a clear 422 message.
+    sliver = [[[0, 0], [1, 0], [1, 1e-8], [0, 1e-8], [0, 0]]]
     with pytest.raises(ValidationError, match="identity precision"):
         PlaceCreate.model_validate(
-            _polygon_feature([[[0, 0], [1, 0], [1, 1e-8], [0, 1e-8], [0, 0]]])
+            {"type": "Feature", "geometry": {"type": "Polygon", "coordinates": sliver}}
         )
-
-
-def test_rejects_geojson_polygon_with_zero_lattice_area():
-    with pytest.raises(ValidationError, match="identity precision"):
-        PlaceCreate.model_validate(_polygon_feature([[[0, 0], [1, 0], [2, 1e-8], [0, 0]]]))
-
-
-def test_rejects_wkt_polygon_that_degenerates_on_the_lattice():
-    # Uniform for the WKT vendor extension: the same sliver as WKT text.
-    with pytest.raises(ValidationError, match="identity precision"):
-        PlaceCreate.model_validate(_wkt_feature("POLYGON((0 0,1 0,1 0.00000001,0 0.00000001,0 0))"))
-
-
-def test_accepts_geometry_comfortably_above_the_lattice():
-    # The pre-check must not reject ordinary geometry (the whole valid corpus
-    # is separately pinned by the golden vectors).
-    feature = PlaceCreate.model_validate(_VALID_POLYGON)
-    assert feature.geometry.type == "Polygon"

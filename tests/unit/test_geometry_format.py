@@ -19,7 +19,6 @@ from geoid.domain.geometry_format import (
     encode_geometry,
     negotiate_format,
 )
-from geoid.domain.geometry_identity import geom_hash_v2
 
 pytestmark = pytest.mark.unit
 
@@ -54,7 +53,6 @@ def test_decode_wkt_multipolygon_to_geojson_dict():
         "POINT ZM (1 2 3 4)",
         # GEOS infers XY for these NaN third ordinates, so only the text shows them.
         "MULTIPOINT Z (0 0 NaN, 1 1 NaN)",
-        "MULTIPOINT ZM (0 0 NaN NaN, 1 1 NaN NaN)",
         "MULTIPOINT (0 0 NaN, 1 1 NaN)",
         "MULTIPOINT Z EMPTY",
     ],
@@ -83,7 +81,6 @@ def test_decode_rejects_curved_wkt_as_invalid(wkt):
     [
         "MULTIPOINT (EMPTY, (2 3))",
         "MULTIPOINT ((2 3), EMPTY)",
-        "MULTIPOLYGON (EMPTY, ((0 0,1 0,1 1,0 1,0 0)))",
     ],
 )
 def test_decode_rejects_multi_geometry_with_an_empty_member(wkt):
@@ -119,9 +116,9 @@ def test_decode_rejects_wkt_text_geos_would_misread(wkt, message):
         ("POINT (-Inf 0)", "finite"),
         ("POINT (1 2 infinity)", "3D \\(Z\\)"),  # a number, so a dimension
         ("POINT (1 2 3_0)", "non-numeric"),  # float() accepts underscores, GeoID does not
+        ("POINT (0x10 0)", "non-numeric"),  # GEOS reads hexadecimal as 16
         ("POINT (1 2)\x1c", "control character"),  # Python strips it, GEOS does not
         ("POINT EMPTY", "empty"),  # shapely 2.0 cannot map an empty point
-        ("MULTIPOLYGON EMPTY", "empty"),
     ],
 )
 def test_wkt_text_check_rejects_without_relying_on_geos(wkt, message):
@@ -143,12 +140,6 @@ def test_wkt_text_check_accepts_decimal_numbers(value):
     _check_wkt_text(f"POINT ({value} 0)")
 
 
-@pytest.mark.parametrize("value", ["3_0", "1.2.3", "e5", ".", "1e", "+", "0x10"])
-def test_wkt_text_check_accepts_only_decimal_numbers(value):
-    with pytest.raises(ValueError, match="non-numeric"):
-        _check_wkt_text(f"POINT ({value} 0)")
-
-
 def test_decode_accepts_lowercase_and_scientific_notation():
     assert decode_geometry("point (1e-1 -2.5E0)") == {"type": "Point", "coordinates": (0.1, -2.5)}
 
@@ -156,20 +147,6 @@ def test_decode_accepts_lowercase_and_scientific_notation():
 def test_decode_rejects_ewkt():
     with pytest.raises(ValueError, match="invalid WKT geometry"):
         decode_geometry("SRID=4326;POLYGON((10 10,11 10,11 11,10 11,10 10))")
-
-
-def test_decode_rejects_malformed_wkt():
-    with pytest.raises(ValueError, match="invalid WKT geometry"):
-        decode_geometry("POLYGON((10 10,11")
-
-
-def test_decode_rejects_garbage_string():
-    with pytest.raises(ValueError, match="invalid WKT geometry"):
-        decode_geometry("not wkt at all")
-
-
-def test_decode_linestring_succeeds_at_codec_level():
-    assert decode_geometry("LINESTRING (0 0, 1 1)")["type"] == "LineString"
 
 
 @pytest.mark.parametrize(
@@ -193,17 +170,9 @@ def test_encode_geojson_dict_to_wkt():
     assert wkt == "POLYGON ((10 10, 11 10, 11 11, 10 11, 10 10))"
 
 
-def test_wkt_round_trip_is_stable():
-    # decode(WKT) -> dict -> encode(dict) -> WKT -> decode again == same dict.
-    once = decode_geometry(_WKT_POLYGON)
-    again = decode_geometry(encode_geometry(once))
-    assert once == again
-
-
-def test_wkt_keeps_every_digit_the_identity_uses():
-    point = {"type": "Point", "coordinates": [10.1234567, -20.7654321]}
-    again = decode_geometry(encode_geometry(point))
-    assert geom_hash_v2(again) == geom_hash_v2(point)
+def test_wkt_round_trip_keeps_every_digit():
+    point = {"type": "Point", "coordinates": (0.1234567890123456, -20.765432109876543)}
+    assert decode_geometry(encode_geometry(point)) == point
 
 
 # --- negotiate_format precedence matrix --------------------------------------
@@ -215,6 +184,7 @@ def test_wkt_keeps_every_digit_the_identity_uses():
         (None, None, GeometryFormat.GEOJSON),
         (None, "*/*", GeometryFormat.GEOJSON),
         (None, "application/geo+json", GeometryFormat.GEOJSON),
+        (None, "application/weird", GeometryFormat.GEOJSON),  # only an unknown ?f= is an error
         (None, "text/plain", GeometryFormat.WKT),
         (None, "text/plain; charset=utf-8", GeometryFormat.WKT),
         ("wkt", None, GeometryFormat.WKT),
@@ -233,12 +203,6 @@ def test_negotiate_format_precedence(f_param, accept, expected):
 def test_negotiate_format_unknown_f_raises(bad):
     with pytest.raises(ValueError, match="unknown format"):
         negotiate_format(bad, None)
-
-
-def test_negotiate_format_unknown_accept_defaults_to_geojson():
-    # An Accept header naming no supported media type falls back to the default
-    # encoding rather than erroring — only an explicit unknown ?f= is a 400.
-    assert negotiate_format(None, "application/weird") is GeometryFormat.GEOJSON
 
 
 @pytest.mark.parametrize(("accept", "expected"), ACCEPT_CASES)

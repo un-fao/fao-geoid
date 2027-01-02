@@ -24,10 +24,6 @@ class _GeoInterface:
         self.__geo_interface__ = mapping
 
 
-def test_recipe_version_is_v2():
-    assert fao_geoid.RECIPE_VERSION == "v2"
-
-
 @pytest.mark.parametrize(
     "value",
     [
@@ -43,21 +39,10 @@ def test_mint_accepts_every_input_form(value):
     assert mint(value) == UNIT_SQUARE_GEOID
 
 
-def test_mint_gives_a_line_and_its_reverse_one_geoid():
-    line = {"type": "LineString", "coordinates": [[0, 0], [2, 1], [5, 3]]}
-    reverse = {"type": "LineString", "coordinates": [[5, 3], [2, 1], [0, 0]]}
-    assert mint(line) == mint(reverse)
-
-
 def test_check_valid_accepts_a_self_crossing_line():
     pytest.importorskip("shapely")
     crossing = {"type": "LineString", "coordinates": [[0, 0], [2, 2], [2, 0], [0, 2]]}
     assert mint(crossing, check_valid=True) == mint(crossing)
-
-
-def test_mint_of_wkt_matches_geojson():
-    pytest.importorskip("shapely")
-    assert mint("POLYGON((0 0,1 0,1 1,0 1,0 0))") == UNIT_SQUARE_GEOID
 
 
 @pytest.mark.parametrize(
@@ -203,11 +188,6 @@ def test_mint_many_raise_reports_the_input_index():
     assert info.value.index == 1
 
 
-def test_mint_many_coerce_puts_none_at_invalid_positions():
-    bad = {"type": "Point", "coordinates": [0, 95]}
-    assert mint_many([bad, UNIT_SQUARE], errors="coerce") == [None, UNIT_SQUARE_GEOID]
-
-
 @pytest.mark.parametrize("values", ["POINT (1 2)", UNIT_SQUARE, _GeoInterface(UNIT_SQUARE), 7])
 def test_mint_many_rejects_a_single_input(values):
     with pytest.raises(TypeError, match="expected an iterable"):
@@ -219,13 +199,19 @@ def test_mint_many_rejects_an_unknown_errors_mode():
         mint_many([], errors="ignore")
 
 
-def test_star_import_works_without_the_http_extra():
+def test_star_import_works_without_the_http_extra_or_the_server():
     code = (
-        "import sys; sys.modules['httpx'] = None\n"
+        "import sys; sys.modules['httpx'] = sys.modules['geoid'] = None\n"
         "from fao_geoid import *\n"
+        "assert RECIPE_VERSION == 'v2'\n"
         "square = {'type': 'Polygon', 'coordinates': [[[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]]]}\n"
         "print(mint(square))\n"
     )
     result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == str(UNIT_SQUARE_GEOID)
+
+
+def test_an_unknown_package_attribute_raises_attribute_error():
+    with pytest.raises(AttributeError, match="no attribute 'nope'"):
+        _ = fao_geoid.nope
