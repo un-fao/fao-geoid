@@ -183,6 +183,7 @@ def live_server(_migrated):
             "GEOID_OIDC_JWKS_URL",
             "GEOID_ENVIRONMENT",
             "GEOID_BULK_MAX_FEATURES",
+            "GEOID_BULK_TIME_LIMIT_MS",
             "GEOID_BULK_RESOLVE_MAX_GEOIDS",
         ):
             patch.delenv(key, raising=False)

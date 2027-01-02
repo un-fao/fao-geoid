@@ -9,6 +9,9 @@ unknown collection, 403 anonymous-into-non-writable, and a 422 envelope error).
 
 from __future__ import annotations
 
+from itertools import count
+from types import SimpleNamespace
+
 import pytest
 from sqlalchemy import func, select, text
 
@@ -320,6 +323,35 @@ async def test_bulk_exactly_at_cap_succeeds(capped_client):
     over = await capped_client.post(_BULK, json=_fc(*[_square(i * 2, 20) for i in range(4)]))
     assert over.status_code == 413
     assert over.json()["limit"] == 3
+
+
+async def test_bulk_time_limit_keeps_finished_rows_and_resending_the_rest_adds_them(
+    db_clean, session, monkeypatch
+):
+    from httpx import ASGITransport, AsyncClient
+
+    from geoid.config import Settings, get_settings
+    from geoid.main import create_app
+    from geoid.services import registry_service
+
+    # Every insert takes one second on this clock, so each request stops after one row.
+    monkeypatch.setattr(registry_service, "time", SimpleNamespace(perf_counter=count().__next__))
+    app = create_app()
+    app.dependency_overrides[get_settings] = lambda: Settings(_env_file=None, bulk_time_limit_ms=1)
+    left = [_square(0, 0), _square(5, 5), _square(10, 10)]
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://testserver"
+    ) as http_client:
+        for stored in (1, 2, 3):
+            resp = await http_client.post(_BULK, json=_fc(*left))
+            assert resp.status_code == 200
+            body = resp.json()
+            assert [row["index"] for row in body["accepted"]] == [0]
+            assert {row["reason"] for row in body["rejected"]} <= {"time_limit"}
+            left = [left[row["index"]] for row in body["rejected"]]
+            assert len(left) == 3 - stored
+            total = await session.execute(text("SELECT count(*) FROM place"))
+            assert total.scalar_one() == stored
 
 
 async def test_bulk_over_limit_returns_413(client):

@@ -242,12 +242,14 @@ class PlaceRecord(BaseModel):
 # for the same failure: the 4xx classes below read exactly like the response a
 # single POST would return, and internal_error mirrors the single-row 500 (an
 # unrecognised integrity violation answers 500 there, one rejected row here).
+# time_limit has no single-row counterpart.
 BulkRejectReason = Literal[
     "schema_invalid",  # failed the PlaceCreate schema, or external_id too long (single-row 422)
     "invalid_geometry",  # unsupported type / not ST_IsValid / unparseable GeoJSON (422)
     "external_id_conflict",  # duplicate (collection, external_id) — 409
     "geoid_conflict",  # geoid PK collision — 409 (backstop)
     "internal_error",  # unrecognised integrity constraint — logged, surfaced honestly
+    "time_limit",  # not processed: the request had used up GEOID_BULK_TIME_LIMIT_MS
 ]
 
 
@@ -328,7 +330,8 @@ class BulkReport(BaseModel):
     """Outcome of a synchronous bulk POST — always 200, partial success.
 
     Valid geometries are inserted; bad ones are reported with the same reason the
-    single-item endpoint returns. ``accepted`` + ``rejected`` are disjoint and
+    single-item endpoint returns. Rows with the reason ``time_limit`` were not
+    processed; send them again. ``accepted`` + ``rejected`` are disjoint and
     together account for every submitted feature (``summary.received``).
     ``accepted`` may carry the SAME geoid more than once — identical geometries in
     one batch all resolve to the one geoid that geometry mints.

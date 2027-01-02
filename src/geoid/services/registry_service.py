@@ -74,6 +74,10 @@ _IDENTITY_BACKSTOP_MESSAGES = {
     SQLSTATE_NUMERIC_OUT_OF_RANGE: LATTICE_OVERFLOW_MESSAGE,
 }
 
+_TIME_LIMIT_MESSAGE = (
+    "not processed: the request reached its time limit; send this feature again in a new request"
+)
+
 
 def _build_write_inputs(
     feature: PlaceCreate, principal: Principal, settings: Settings
@@ -230,7 +234,8 @@ async def create_places_bulk(
     geometry duplicate is swallowed by the arbiter CTE without aborting at all and is
     accepted with the incumbent geoid. The report always answers 200 — valid
     geometries are inserted, bad ones reported with the same reason the single-item
-    endpoint returns.
+    endpoint returns. Once the inserts have taken ``bulk_time_limit_ms``, the remaining
+    rows are reported as ``time_limit`` instead of being processed.
 
     Raises:
         AnonymousWriteForbiddenError / WriteNotAuthorizedError: the caller may not
@@ -245,6 +250,16 @@ async def create_places_bulk(
     validation_s = sql_s = 0.0
 
     for index, raw in enumerate(features):
+        # Never true for the first row, so sending the rest again always gets further.
+        if 0 < settings.bulk_time_limit_ms <= sql_s * 1000:
+            logger.warning(
+                "bulk upload stopped at its time limit: %d rows left", len(features) - index
+            )
+            rejected.extend(
+                BulkRejected(index=left, reason="time_limit", detail=_TIME_LIMIT_MESSAGE)
+                for left in range(index, len(features))
+            )
+            break
         started = time.perf_counter()
         try:
             feature = PlaceCreate.model_validate(raw)

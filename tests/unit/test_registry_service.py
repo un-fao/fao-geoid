@@ -373,10 +373,10 @@ async def _accept(*args, **kwargs):
     return InsertResult(geoid=uuid.uuid4(), created=True)
 
 
-async def _bulk(*features):
+async def _bulk(*features, **settings):
     return await registry_service.create_places_bulk(
         _FakeSession(),
-        settings=Settings(),
+        settings=Settings(**settings),
         principal=Principal(subject="private-subject", is_admin=True, email="a@private.org"),
         collection=Collection(
             id=uuid.uuid4(), catalog_id=uuid.uuid4(), slug="private-slug", public_write=True
@@ -398,6 +398,34 @@ async def test_bulk_upload_logs_one_line_with_counts_and_times_only(monkeypatch,
     assert record.levelno == logging.INFO
     assert record.getMessage() == (
         "bulk upload: received=3 accepted=2 rejected=1 validation_ms=7000 sql_ms=40000"
+    )
+
+
+@pytest.mark.parametrize(
+    ("limit_ms", "accepted"),
+    [(9_999, [0]), (10_000, [0]), (10_001, [0, 1]), (1, [0]), (0, [0, 1, 2])],
+)
+async def test_bulk_upload_stops_between_rows_at_its_time_limit(
+    monkeypatch, caplog, limit_ms, accepted
+):
+    monkeypatch.setattr(place_repo, "insert_place", _accept)
+    # Each row takes 100 s of validation, which does not count, and 10 s in the database.
+    clock = iter([0, 100, 110, 110, 210, 220, 220, 320, 330])
+    monkeypatch.setattr(registry_service, "time", SimpleNamespace(perf_counter=clock.__next__))
+
+    report = await _bulk(_SQUARE, _SQUARE, _SQUARE, bulk_time_limit_ms=limit_ms)
+
+    left = [index for index in range(3) if index not in accepted]
+    assert [row.index for row in report.accepted] == accepted
+    assert [(row.index, row.reason) for row in report.rejected] == [(i, "time_limit") for i in left]
+    assert report.summary.model_dump() == {
+        "received": 3,
+        "accepted": len(accepted),
+        "rejected": len(left),
+    }
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert warnings == (
+        [f"bulk upload stopped at its time limit: {len(left)} rows left"] * bool(left)
     )
 
 
