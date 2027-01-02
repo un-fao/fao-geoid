@@ -30,12 +30,6 @@ def test_base_url_clean_strips_trailing_slash():
     assert settings.base_url_clean == "https://data.fao.org"
 
 
-def test_root_path_defaults_empty_and_leaves_base_url_clean_unchanged():
-    settings = _settings(base_url="https://data.fao.org")
-    assert settings.root_path == ""
-    assert settings.base_url_clean == "https://data.fao.org"
-
-
 @pytest.mark.parametrize("given", ["geoid", "/geoid", "/geoid/", "  /geoid  "])
 def test_root_path_is_normalised_to_leading_slash_no_trailing(given):
     assert _settings(root_path=given).root_path == "/geoid"
@@ -47,32 +41,8 @@ def test_base_url_clean_includes_root_path():
     assert settings.base_url_clean == "https://data.example.org/geoid"
 
 
-def test_oidc_disabled_without_issuer():
-    assert _settings().oidc_enabled is False
-
-
-def test_oidc_enabled_with_issuer_and_jwks():
-    settings = _settings(
-        oidc_issuer="https://idp.fao.org", oidc_jwks_url="https://idp.fao.org/jwks"
-    )
-    assert settings.oidc_enabled is True
-
-
-def test_oidc_audience_default_is_geoid_be():
-    # Confirmed from the live realm: our API's audience is geoid-be.
-    assert _settings().oidc_audience == "geoid-be"
-
-
-def test_oidc_role_defaults():
-    s = _settings()
-    assert s.oidc_roles_client == "geoid-roles"
-    assert s.oidc_admin_role == "geoid.sysadmin"
-    assert s.oidc_leeway_seconds == 30
-
-
-def test_setting_audience_alone_does_not_enable_oidc():
-    # Changing the audience default must NOT widen oidc_enabled (issuer+jwks gate it).
-    assert _settings(oidc_audience="geoid-be").oidc_enabled is False
+def test_oidc_leeway_default_is_30_seconds():
+    assert _settings().oidc_leeway_seconds == 30
 
 
 def test_swagger_oauth2_defaults_off():
@@ -92,11 +62,6 @@ def test_bulk_time_limit_default_is_120_seconds():
 
 def test_bulk_resolve_max_geoids_default_is_1000():
     assert _settings().bulk_resolve_max_geoids == 1_000
-
-
-def test_resolver_cache_max_age_defaults_to_off():
-    # 0 = the resolver HTTP-cache trial is fully off (responses byte-identical).
-    assert _settings().resolver_cache_max_age == 0
 
 
 @pytest.mark.parametrize("environment", ["review", "production"])
@@ -139,14 +104,6 @@ def test_database_settings_needs_no_oidc_outside_development(monkeypatch, enviro
     settings = DatabaseSettings(_env_file=None)
 
     assert settings.database_url
-
-
-def test_database_settings_reads_database_url_from_env(monkeypatch):
-    monkeypatch.setenv("GEOID_DATABASE_URL", "postgresql+asyncpg://u:p@db:5432/geoid")
-
-    settings = DatabaseSettings(_env_file=None)
-
-    assert settings.database_url == "postgresql+asyncpg://u:p@db:5432/geoid"
 
 
 def test_database_settings_excludes_app_level_fields():

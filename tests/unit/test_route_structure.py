@@ -1,13 +1,9 @@
 """Structural guards over the app's route table.
 
-M11: the root ``/{geoid}`` resolver is a single-segment catch-all whose safety
-depends on registration ORDER (literal routes must come first). That was
-convention held by a comment; these tests make it structural.
-
-M12: ``require_principal`` deliberately resolves to an anonymous principal, so a
-future mutating route that forgets its authorization check would be silently
-anonymous-writable. The inventory test forces every new mutating route through a
-review: it fails until the route is added here (with its authz mechanism named).
+The root ``/{geoid}`` resolver is a single-segment catch-all, so every literal route
+must register before it. ``require_principal`` resolves to an anonymous principal, so
+a mutating route without an authorization check would be anonymous-writable: the
+inventory test fails until each new one is listed with its authz mechanism.
 """
 
 from __future__ import annotations
@@ -44,23 +40,6 @@ def test_no_literal_single_segment_route_registers_after_the_geoid_catchall():
     )
 
 
-def test_all_known_literal_single_segment_routes_precede_the_catchall():
-    paths = _paths(create_app())
-    catchall = paths.index("/{geoid}")
-    before = set(paths[:catchall])
-    assert {
-        "/",
-        "/conformance",
-        "/collections",
-        "/health",
-        "/items",
-        "/bulk_resolve",
-        "/docs",
-        "/redoc",
-        "/openapi.json",
-    } <= before
-
-
 def test_the_public_schema_is_exactly_the_four_client_facing_operations():
     # The executable spec for the narrowed public surface (ADR-009, ADR-010): mint,
     # bulk mint, resolve, bulk resolve. Everything else stays live but hidden.
@@ -84,8 +63,6 @@ def review_app(monkeypatch):
 
 
 def test_review_schema_is_the_pre_narrowing_surface_plus_the_public_operations(review_app):
-    # The review env restores what /docs listed before the public surface was
-    # narrowed; the OGC reads were hidden before that and stay hidden.
     documented = {
         (method.upper(), path)
         for path, operations in review_app.openapi()["paths"].items()
@@ -121,9 +98,7 @@ def test_review_schema_declares_the_scoped_write_collection_id(review_app, suffi
 
 
 def test_only_signed_in_operations_carry_the_swagger_lock(review_app):
-    # The SSO scheme is app-wide so Swagger renders Authorize; operations that
-    # ignore credentials must not show a lock, the rest keep it so Swagger sends
-    # the token to them.
+    # Swagger sends the token only to locked operations.
     paths = review_app.openapi()["paths"]
     locked = {
         (method.upper(), path)

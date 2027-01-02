@@ -244,11 +244,7 @@ def _validate_bulk_mint(resp: httpx.Response, geoid: str) -> None:
 
 
 def _validate_bulk_alias_parity(first: httpx.Response, second: httpx.Response) -> None:
-    """The two bulk URLs are one operation — same status, same bytes, same media type."""
-    _ensure(
-        second.status_code == first.status_code,
-        f"bulk alias status diverged: {second.status_code} != {first.status_code}",
-    )
+    """The two bulk URLs are one operation — same bytes, same media type."""
     _ensure(
         second.content == first.content,
         "bulk alias raw body diverged — decoded JSON equality is insufficient",

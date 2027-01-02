@@ -8,7 +8,7 @@ test; latency/throughput work runs out-of-band against a deployed environment.
 
 `scripts/loadtest.py` — dependency-free (httpx via `uv run`), correct on the current API
 contract: a duplicate-geometry POST is an idempotent **201 carrying the existing
-geoid**, and bulk is `POST /collections/{id}/items/bulk` → 200 + `BulkReport`.
+geoid**. It covers single uploads only; bulk runs are in the campaign kit below.
 
 ```bash
 uv run python scripts/loadtest.py --help
@@ -18,14 +18,6 @@ The full stress/scalability campaign kit (corpus generator, bulk-ingest runner,
 read/write concurrency ramps, simple/property-heavy/100-vertex corpora, exact wire
 bytes, Cloud Monitoring peaks/log checks, wipe SQL) lives in the gitignored
 `local-scripts/stress-campaign/`; campaign reports land in `local-scripts/docs/`.
-The current review certification is
-`local-scripts/docs/STRESS-CAMPAIGN-2026-07-27.md`: 4,000 simple features per request
-at up to two concurrent bulk requests. Release v0.10.2 promotes the same cap to
-production.
-
-Historical note: the k6/locust scripts that used to live here predated the current
-idempotent-mint contract and were removed 2026-07-17 — don't resurrect them; extend
-`scripts/loadtest.py` or the campaign kit instead.
 
 ## When to re-run a campaign
 

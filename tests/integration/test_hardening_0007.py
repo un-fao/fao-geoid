@@ -21,7 +21,6 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
-from geoid.models import CK_COLLECTION_GRANT_EMAIL_NORMALIZED
 from geoid.repositories._pg_errors import pg_fields
 
 pytestmark = pytest.mark.integration
@@ -83,7 +82,7 @@ async def test_denormalized_grant_email_violates_the_check(session):
             {"c": collection_id},
         )
     constraint, _sqlstate = pg_fields(exc_info.value)
-    assert constraint == CK_COLLECTION_GRANT_EMAIL_NORMALIZED
+    assert constraint == "ck_collection_grant_email_normalized"
 
 
 async def test_identity_functions_are_parallel_safe_with_pinned_search_path(session):

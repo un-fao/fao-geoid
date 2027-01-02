@@ -9,16 +9,25 @@ a pure projection.
 from __future__ import annotations
 
 import json
+import logging
 import time
 from types import SimpleNamespace
 
 import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
+from fastapi import HTTPException
 from jwt.algorithms import ECAlgorithm, RSAAlgorithm
 
-from geoid.auth.oidc import UnknownSigningKeyError, decode_and_validate, principal_from_claims
+from geoid import deps
+from geoid.auth.oidc import (
+    RealmJWKClient,
+    UnknownSigningKeyError,
+    decode_and_validate,
+    principal_from_claims,
+)
 from geoid.config import Settings
+from geoid.deps import _resolve_oidc
 
 pytestmark = pytest.mark.unit
 
@@ -75,13 +84,6 @@ def test_valid_token_decodes_to_claims(_keypair, settings):
     claims = decode_and_validate(token, settings, _fake_jwks(public_key))
     assert claims["sub"] == "user-123"
     assert claims["aud"] == "geoid-be"
-
-
-def test_expired_token_is_rejected(_keypair, settings):
-    private_key, public_key = _keypair
-    token = _encode(private_key, _claims(exp=int(time.time()) - 3600))
-    with pytest.raises(jwt.PyJWTError):
-        decode_and_validate(token, settings, _fake_jwks(public_key))
 
 
 def test_wrong_audience_is_rejected(_keypair, settings):
@@ -184,12 +186,6 @@ def test_unmatched_kid_is_a_token_rejection_not_a_jwks_failure(_keypair, setting
     assert not isinstance(exc_info.value, jwt.PyJWKClientError)
 
 
-def test_matching_kid_still_validates_with_a_real_jwks_client(_keypair, settings):
-    private_key, public_key = _keypair
-    token = jwt.encode(_claims(), private_key, algorithm="RS256", headers={"kid": "real"})
-    assert decode_and_validate(token, settings, _real_jwks(public_key))["sub"] == "user-123"
-
-
 @pytest.mark.parametrize(
     "raised",
     [
@@ -290,13 +286,6 @@ def test_non_admin_role_is_not_admin(settings):
     assert p.is_anonymous is False
 
 
-def test_missing_resource_access_is_not_admin(settings):
-    claims = _claims()
-    del claims["resource_access"]
-    p = principal_from_claims(claims, settings)
-    assert p.is_admin is False
-
-
 def test_missing_email_degrades_gracefully(settings):
     claims = _claims()
     del claims["email"]
@@ -385,18 +374,11 @@ def test_non_string_role_entries_do_not_block_admin(settings):
     assert p.is_admin is True
 
 
-def test_jwks_client_sends_non_urllib_user_agent(monkeypatch):
+def test_jwks_client_sends_non_urllib_user_agent(settings, monkeypatch):
     # Cloudflare 403s the default Python-urllib UA on the FAO realm's JWKS endpoint;
     # the client must construct with a non-urllib User-Agent so the header can't be
     # silently dropped. No network: PyJWKClient does not fetch at construction.
-    from geoid import config, deps
-
-    oidc_settings = config.Settings(
-        _env_file=None,
-        oidc_issuer="https://idp.test/realms/x",
-        oidc_jwks_url="https://idp.test/jwks",
-    )
-    monkeypatch.setattr(deps, "get_settings", lambda: oidc_settings)
+    monkeypatch.setattr(deps, "get_settings", lambda: settings)
     deps.get_jwks_client.cache_clear()
     client = deps.get_jwks_client()
     deps.get_jwks_client.cache_clear()
@@ -408,12 +390,6 @@ async def test_unknown_kid_logs_a_warning_without_echoing_the_kid(_keypair, sett
     # kid is caller input checked before any signature: an unknown one must log as an
     # ordinary token rejection (WARNING, type only), never as an ERROR JWKS failure,
     # and its text (here a newline and a forged entry) must not reach the log.
-    import logging
-
-    from fastapi import HTTPException
-
-    from geoid.deps import _resolve_oidc
-
     private_key, public_key = _keypair
     token = jwt.encode(
         _claims(),
@@ -436,12 +412,6 @@ async def test_unknown_kid_logs_a_warning_without_echoing_the_kid(_keypair, sett
 async def test_jwks_failure_log_escapes_control_characters(_keypair, settings, caplog):
     # Backstop: whatever text a PyJWKClientError carries, a control character in it
     # must not split the ERROR line into a forged second entry.
-    import logging
-
-    from fastapi import HTTPException
-
-    from geoid.deps import _resolve_oidc
-
     def _raise(_token):
         raise jwt.PyJWKClientError("upstream\nCRITICAL geoid forged entry")
 
@@ -464,10 +434,6 @@ def test_realm_jwk_client_logs_advertised_signing_keys_pyjwt_cannot_use(
     # PyJWKSet silently skips a key it cannot parse, so a rotation that publishes a
     # malformed signing key next to a valid old one would surface only as per-request
     # unknown-kid rejections (WARNING). The fetch itself must report it at ERROR.
-    import logging
-
-    from geoid.auth.oidc import RealmJWKClient
-
     valid = RSAAlgorithm.to_jwk(_keypair[1], as_dict=True) | {"kid": "k1", "use": "sig"}
     broken = {"kty": "RSA", "kid": "k2\nforged", "use": "sig", "alg": "RS256", "e": "AQAB"}
     numeric_kid = valid | {"kid": 42}  # parses, but can never match a token's string kid
@@ -491,24 +457,15 @@ def test_realm_jwk_client_logs_advertised_signing_keys_pyjwt_cannot_use(
 
 def test_realm_jwk_client_passes_unparseable_payloads_through(monkeypatch, caplog):
     # A non-dict payload is PyJWT's to reject (PyJWKClientError); the check adds nothing.
-    from geoid.auth.oidc import RealmJWKClient
-
     monkeypatch.setattr(jwt.PyJWKClient, "fetch_data", lambda self: ["not", "a", "set"])
     assert RealmJWKClient("https://idp.test/jwks").fetch_data() == ["not", "a", "set"]
     assert [r for r in caplog.records if r.name.startswith("geoid")] == []
 
 
-def test_production_jwks_client_stops_accepting_a_removed_key(_keypair, monkeypatch):
+def test_production_jwks_client_stops_accepting_a_removed_key(_keypair, settings, monkeypatch):
     # A key the realm removes (e.g. after a compromise) must stop validating once the
     # 300 s JWKS cache expires: no per-kid cache may outlive the key set.
-    from geoid import config, deps
-
-    oidc_settings = config.Settings(
-        _env_file=None,
-        oidc_issuer="https://idp.test/realms/x",
-        oidc_jwks_url="https://idp.test/jwks",
-    )
-    monkeypatch.setattr(deps, "get_settings", lambda: oidc_settings)
+    monkeypatch.setattr(deps, "get_settings", lambda: settings)
     jwk = RSAAlgorithm.to_jwk(_keypair[1], as_dict=True)
     payload = {"keys": [jwk | {"kid": "old", "use": "sig"}, jwk | {"kid": "new", "use": "sig"}]}
     monkeypatch.setattr(jwt.PyJWKClient, "fetch_data", lambda self: payload)

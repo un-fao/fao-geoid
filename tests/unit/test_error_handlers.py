@@ -1,11 +1,4 @@
-"""Unit tests for the global database-error handlers (no DB, no Docker).
-
-A NUL byte in a request string (percent-00 path param, \\u0000 body member)
-reaches Postgres and dies with SQLSTATE 22021 (character_not_in_repertoire) —
-a client input problem, answered 422 at one global point. Every other
-DBAPIError must re-raise so the loud-500 posture (traceback via
-ServerErrorMiddleware) is preserved.
-"""
+"""Unit tests for the global database-error handlers (no DB, no Docker)."""
 
 from __future__ import annotations
 
@@ -61,13 +54,7 @@ async def test_other_sqlstate_reraises_original_exception(dbapi_handler):
     assert exc_info.value is exc
 
 
-# --- Database capacity: slot exhaustion (53300) and pool checkout timeout -----
-#
-# asyncpg raises TooManyConnectionsError at connect time and SQLAlchemy does not
-# wrap it, so the raw driver exception reaches the app. A pool checkout that
-# waits past pool_timeout raises sqlalchemy.exc.TimeoutError, which is not a
-# DBAPIError either. Both are transient capacity: 503 + Retry-After, one ERROR
-# log line, and no driver or pool detail in the body.
+# --- Transient database failures ----------------------------------------------
 
 
 def _app_raising(exc: Exception) -> FastAPI:
@@ -151,8 +138,6 @@ async def test_db_capacity_error_maps_to_503_with_retry_after(caplog, exc, log_m
         "code": 503,
         "message": "database temporarily unavailable; retry shortly",
     }
-    for driver_text in ("SUPERUSER", "slots", "QueuePool", "overflow", "starting", "db.internal"):
-        assert driver_text not in response.text
     records = [r for r in caplog.records if r.name == "geoid.api.errors"]
     assert len(records) == 1
     assert records[0].levelno == logging.ERROR

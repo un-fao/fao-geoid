@@ -34,7 +34,3 @@ UQ_PLACE_EXTERNAL_ID = "uq_place_collection_external_id"
 UQ_GEOID_REGISTRY_GEOM_HASH = "uq_geoid_registry_geom_hash"
 PK_GEOID_REGISTRY = "geoid_registry_pkey"
 PK_PLACE = "place_pkey"
-# Hardening CHECK (migration 0007). Surfaces as SQLSTATE 23514; named here for
-# tests/diagnostics. (2D-only needs no CHECK: the place.geom column typmod
-# geometry(Geometry, 4326) already rejects Z/M at the type level.)
-CK_COLLECTION_GRANT_EMAIL_NORMALIZED = "ck_collection_grant_email_normalized"
