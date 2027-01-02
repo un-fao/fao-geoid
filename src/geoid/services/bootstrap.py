@@ -1,8 +1,10 @@
 """Startup bootstrap — guarantee the reserved anonymous collection exists.
 
 Anonymous contributions land in one reserved ``public`` collection
-(``public_write=true``). The slug is config-driven (``GEOID_PUBLIC_COLLECTION``),
-so seeding lives here (idempotent) rather than in a migration.
+(``public_write=true``), named by ``GEOID_PUBLIC_COLLECTION``. Migration 0012 creates it
+on a new database, and this get-or-create covers the cases where it is missing later. The
+migrate job and the service need the same name: 0012 exempts only the collection it finds
+or creates from external_id uniqueness.
 """
 
 from __future__ import annotations

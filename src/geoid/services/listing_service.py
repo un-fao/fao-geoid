@@ -39,13 +39,7 @@ async def require_collection(session: AsyncSession, slug: str, *, lock: bool = F
 
 
 async def create_collection(session: AsyncSession, body: CollectionCreate) -> CollectionOut:
-    """Create a collection under the single internal catalog (admin-gated write).
-
-    The catalog tier is a create-once internal row, so this resolves it via
-    ``get_or_create_default`` before inserting the collection — the management
-    surface stays flat (collections only). A duplicate ``id`` raises the catalog-slug
-    IntegrityError, mapped to 409 in ``api/errors.py``.
-    """
+    """Create a collection under the single internal catalog (admin-gated write)."""
     catalog = await catalog_repo.get_or_create_default(session)
     collection = await collection_repo.create(
         session,

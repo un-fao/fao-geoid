@@ -1,9 +1,6 @@
-"""PostgreSQL error introspection — the SQLSTATE/constraint-name seam.
+"""PostgreSQL error introspection: SQLSTATEs and constraint names.
 
-Lives in the repository layer (the SQL boundary) so BOTH the API error mapper
-(``api/errors.py``) and the registry service (``services/registry_service.py``)
-can import it without ``services`` reaching back into ``api`` — the import
-inversion the per-feature bulk classification would otherwise create.
+Not in ``api/errors.py``, so that ``registry_service`` need not import from ``api``.
 """
 
 from __future__ import annotations
@@ -22,28 +19,19 @@ from geoid.models import UQ_PLACE_EXTERNAL_ID
 SQLSTATE_CHECK_VIOLATION = "23514"  # invalid / unsupported-type / empty geometry (DB CHECK)
 SQLSTATE_CHARACTER_NOT_IN_REPERTOIRE = "22021"  # NUL byte in an input string (path or body)
 
-# Custom SQLSTATE raised by the v2 identity recipe (migration 0008) when a VALID
-# geometry degenerates on the 1e-7 lattice (ring < 3 distinct vertices, or exact-
-# zero integer shoelace). Deliberately NOT 23514: that path recovers the reason
-# via ST_IsValidReason, which answers "Valid Geometry" for a lattice-degenerate
-# sliver. Class GD is outside SQLSTATE class 23, so SQLAlchemy wraps it as a
-# generic DBAPIError (not IntegrityError) — handled in registry_service's
-# DBAPIError branches. The schema layer pre-rejects these with a clean 422; this
-# is the DB backstop for writes that bypass the schema.
+# Raised by the v2 identity recipe (migration 0008) when a VALID geometry degenerates
+# on the 1e-7 lattice. Deliberately NOT 23514: that path recovers the reason via
+# ST_IsValidReason, which answers "Valid Geometry" here. Class GD is outside SQLSTATE
+# class 23, so SQLAlchemy raises a generic DBAPIError, not an IntegrityError.
 SQLSTATE_DEGENERATE_GEOMETRY = "GD001"
 
-# numeric_value_out_of_range: geoid_quantize_v2's float8 -> bigint cast overflows
-# for a coordinate whose 1e-7 lattice index does not fit int64 (|c| >= ~9.2e11).
-# Class 22, so a generic DBAPIError like GD001; the schema pre-rejects these with
-# the same message, and this is the backstop for writes that bypass it.
+# geoid_quantize_v2's float8 -> bigint cast overflows (|c| >= ~9.2e11 degrees).
 SQLSTATE_NUMERIC_OUT_OF_RANGE = "22003"
 
-# ST_GeomFromGeoJSON parse failures for malformed GeoJSON text: PostGIS lwgeom
-# errors surface as XX000 (internal_error), bad parameters as 22023
-# (invalid_parameter_value). The write path maps ONLY these DBAPIError states to
-# the client-facing 422/invalid_geometry; any other sqlstate (e.g. 42883, a
-# missing SQL function — the June-15 outage signature) is a server-side failure
-# and must stay loud, never be mislabelled as the client's geometry.
+# ST_GeomFromGeoJSON parse failures: PostGIS lwgeom errors surface as XX000, bad
+# parameters as 22023. Do not widen this set: any other sqlstate (e.g. 42883, a missing
+# SQL function, the June-15 outage) is a server-side failure and must stay loud, never
+# be mislabelled as the client's geometry.
 GEOJSON_PARSE_SQLSTATES = frozenset({"XX000", "22023"})
 
 # program_limit_exceeded: among others, a B-tree entry over about 2.7 kB.

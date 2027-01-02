@@ -1,9 +1,7 @@
 """OGC API Features response assembly (pure shaping; no DB access).
 
 Builds landing page, conformance, collection descriptions, and the single GeoJSON
-feature envelope (resolver / external-id lookup) with HATEOAS links. The item
-listing / filtering / queryables surface has been removed, so the paging and CQL2
-shaping helpers are gone with it.
+feature envelope (resolver / external-id lookup) with HATEOAS links.
 """
 
 from __future__ import annotations
@@ -29,11 +27,10 @@ from geoid.schemas.ogc import (
     SpatialExtent,
 )
 
-# OGC API - Features Part 1: Core + OAS30 + GeoJSON. The item read surface
-# (Features listing / CQL2 filtering / queryables) has been removed, so Part 3
-# (filter/queryables) and CQL2 are no longer advertised. Core/OAS30/GeoJSON still
-# hold honestly: the landing page, /conformance, the collection-describe surface,
-# and the GeoJSON resolver output.
+# OGC API - Features Part 1. The claim is partial: no endpoint lists a collection's items
+# (GET /collections/{id}/items answers 405), /collections needs the sysadmin role, and
+# /openapi.json is OpenAPI 3.1, not 3.0. Without an item listing, Part 3
+# (filter/queryables) and CQL2 do not apply.
 CONFORMANCE_CLASSES = [
     "http://www.opengis.net/spec/ogcapi-features-1/1.0/conf/core",
     "http://www.opengis.net/spec/ogcapi-features-1/1.0/conf/oas30",
@@ -109,9 +106,8 @@ def collection_desc(
 def _resolver_links(settings: Settings, geoid: uuid.UUID) -> list[Link]:
     """The caller-independent links every feature body carries (masked included).
 
-    The durable resolver is the only resolution path, so it IS the feature's self
-    link (the collection-scoped /items/{geoid} route was removed); WKT is a
-    vendor-extension encoding, advertised per OGC alternate links.
+    The durable resolver IS the feature's self link; WKT is a vendor-extension encoding,
+    advertised per OGC alternate links.
     """
     resolver_url = f"{settings.base_url_clean}/{geoid}"
     return [
@@ -123,8 +119,7 @@ def _resolver_links(settings: Settings, geoid: uuid.UUID) -> list[Link]:
 def build_feature(settings: Settings, row: dict[str, Any], *, full: bool = True) -> FeatureModel:
     """Assemble an OGC feature from a place read row.
 
-    ``full=False`` is the masked, non-member body (metadata visibility is
-    membership-based — sysadmin / creator / any grant; client ruling 2026-07-09):
+    ``full=False`` is the masked, non-member body (``authz_service.can_see_metadata``):
     the bare geometry with properties exactly ``{geoid, uri}`` and links exactly
     self + the WKT alternate. No provenance, external_id, created_at, or
     collection link. The full branch carries server metadata only —

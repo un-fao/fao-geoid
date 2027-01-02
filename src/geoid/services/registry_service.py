@@ -102,8 +102,7 @@ async def _authorize_write(
     session: AsyncSession, principal: Principal, collection: Collection
 ) -> None:
     """Gate a write on the per-collection authz ladder (sysadmin > editor/owner >
-    public_write). Anonymous denial keeps its own 401-paired error; an authenticated
-    non-grantee facing a non-writable collection gets the 403 write error.
+    public_write). Both denials are 403s; the anonymous one carries its own message.
     """
     grant, is_new_claim = await authz_service.load_caller_grant(
         session, principal, collection.id, collection.slug
@@ -182,10 +181,6 @@ async def create_place(
     await _authorize_write(session, principal, collection)
 
     insert_kwargs = _insert_kwargs(feature, principal, collection, settings)
-    # Happy path is one INSERT round-trip: the DB CHECK constraints reject invalid
-    # geometry (23514) and we recover ST_IsValidReason for the 422 ONLY on that
-    # error path — so a valid POST never pays a separate pre-validation query. The
-    # geoid is derived from the geometry inside the insert (DB-side), not minted here.
     try:
         result = await place_repo.insert_place(session, **insert_kwargs)
     except IntegrityError as exc:
@@ -231,15 +226,12 @@ async def create_places_bulk(
 ) -> BulkReport:
     """Mint geoids for many features in ONE request, synchronously (partial success).
 
-    Threads the SAME single-row building blocks as :func:`create_place` (hashing,
-    dedup, provenance, identifiers) so the two write paths can never drift. Each
-    feature runs inside its own SAVEPOINT: an aborting insert (external_id / CHECK /
-    malformed GeoJSON) rolls back just that feature and the batch continues, while a
-    geometry duplicate is swallowed by the arbiter CTE without aborting at all and is
-    accepted with the incumbent geoid. The report always answers 200 — valid
-    geometries are inserted, bad ones reported with the same reason the single-item
-    endpoint returns. Once the inserts have taken ``bulk_time_limit_ms``, the remaining
-    rows are reported as ``time_limit`` instead of being processed.
+    Each feature is minted by :func:`_mint_one`. One that fails the schema, an integrity
+    constraint or a geometry or id-length check becomes a rejected row, and the batch
+    continues. An id the database cannot store (NUL or a lone surrogate), registry drift or
+    any other database error aborts the whole batch.
+    Once the inserts have taken ``bulk_time_limit_ms``, the remaining rows are reported as
+    ``time_limit`` instead of being processed.
 
     Raises:
         AnonymousWriteForbiddenError / WriteNotAuthorizedError: the caller may not
@@ -297,9 +289,6 @@ async def create_places_bulk(
         validation_s * 1000,
         sql_s * 1000,
     )
-    # get_session() owns the transaction boundary and commits on success (matching
-    # create_place). Rejected rows left no trace — their per-feature SAVEPOINTs already
-    # rolled back — so that commit persists only the accepted winners.
     return BulkReport(
         summary=BulkSummary(received=len(features), accepted=len(accepted), rejected=len(rejected)),
         accepted=accepted,
@@ -336,8 +325,6 @@ async def _mint_one(
     try:
         result = await _attempt()
     except IntegrityError as exc:
-        # The SAVEPOINT has already rolled back; the session is usable again, so a
-        # CHECK violation can recover ST_IsValidReason exactly as the single row does.
         if not _lost_registry_race(exc):
             return await _classify_integrity(session, index, external_id, geojson, exc)
         try:

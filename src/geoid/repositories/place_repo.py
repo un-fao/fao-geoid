@@ -1,19 +1,4 @@
-"""Place data access — the arbiter-CTE insert and the OGC read queries.
-
-The insert is the product's hot path. ``geoid_registry`` is the global
-geometry-dedup arbiter: a single-statement CTE inserts the registry row
-(``geom_hash`` via ``geoid_geom_hash_default``) with ``ON CONFLICT ... DO
-NOTHING`` on ``uq_geoid_registry_geom_hash``, then inserts the ``place`` row ONLY
-if the registry arbiter won. So an identical-geometry clash (catalog-wide) writes
-no row and never aborts the transaction, while an external_id or geoid clash on
-the ``place`` leg still raises 23505 (mapped to 409 by constraint name) and rolls
-the whole statement — including the registry row — back. When the place row is
-not written the geoid is still derived in-statement from the geometry (race-free)
-and the mint is idempotent; only the incumbent's collection slug is read back from
-``geoid_registry`` (via the same ``geoid_geom_hash_default`` wrapper, with one
-re-read when a concurrent winner committed mid-statement), as the service's proof
-that the returned geoid actually resolves.
-"""
+"""Place data access: the arbiter-CTE insert and the read queries."""
 
 from __future__ import annotations
 
@@ -115,8 +100,9 @@ async def _resolve_incumbent(session: AsyncSession, geojson: str) -> str | None:
     The in-statement LEFT JOIN misses a winner that committed after the statement's
     snapshot. One re-read is enough: ``ON CONFLICT DO NOTHING`` waits for an
     uncommitted winner to finish and skips the row only if it committed, so the fresh
-    snapshot this statement takes under READ COMMITTED always shows it. Without the
-    re-read that window would raise spurious 500s from the service's drift guard.
+    snapshot this statement takes under READ COMMITTED always shows it (REPEATABLE READ
+    would break this). Without the re-read that window would raise spurious 500s from the
+    service's drift guard.
     Returns None on genuine recipe drift.
     """
     stmt = text(
@@ -138,41 +124,24 @@ async def insert_place(
 ) -> InsertResult:
     """Insert a place; an identical geometry ANYWHERE in the catalog dedups.
 
-    Single-statement arbiter CTE. The geoid is **derived DB-side** from the geometry:
-    the ``calc``/``ids`` legs compute the canonical ``geom_hash`` once and the
-    deterministic geoid ``geoid_from_geom_hash(h)`` from it, so identity and dedup
-    come from one fingerprint and cannot drift (migration 0004). The ``arb`` leg
-    inserts into ``geoid_registry`` (the global dedup arbiter) ``ON CONFLICT ... DO
-    NOTHING`` on the geom_hash UNIQUE, and the ``place`` leg inserts only for the
-    geoid the arbiter accepted (``JOIN arb``) — so the place row is written ONLY if
-    the registry arbiter won. Both inserts are one statement / one transaction, so an
-    external_id or CHECK failure on the place leg rolls the registry row back too (no
-    orphan), and the AFTER INSERT trigger then appends change_log. A duplicate
-    geometry returns no row (DO NOTHING, not a raised exception) — the hot dedup path
-    never aborts the transaction.
+    Single-statement arbiter CTE. The geoid and the dedup ``geom_hash`` come from one
+    DB-side hash, so they cannot drift, and the place row is written only if the
+    ``geoid_registry`` insert won. An external_id or CHECK failure on the place leg rolls
+    the registry row back too (no orphan).
 
-    Race safety: the geoid is derived in the SAME statement as the arbiter
-    (``i.geoid`` from the ``ids`` leg), so a concurrent loser ALWAYS gets the real
-    incumbent geoid with no cross-statement visibility gap — never a geoid-less
-    response. The final SELECT prefers the STORED registry geoid
-    (``COALESCE(r.geoid, i.geoid)``): identical to ``i.geoid`` on the winner path
-    (the LEFT JOIN can't see the arbiter's own insert, so ``r`` is NULL) and on
-    every post-0004 loser, but self-correcting against a legacy/drifted row whose
-    stored geoid predates deterministic derivation — the returned geoid must be one
-    that actually resolves. Only the incumbent's collection can be missing, in the narrow
-    concurrent window where the statement's snapshot predates the winner's commit;
-    ``_resolve_incumbent`` re-reads it in a fresh snapshot. If it is still missing
-    (genuine recipe drift) the result carries ``collection_slug=None`` and the service
-    raises ``RegistryConsistencyError`` (a structured 500) — the repo reports the fact,
-    it does not decide the HTTP outcome. The re-read relies on READ COMMITTED taking a
-    fresh snapshot per statement; it breaks under REPEATABLE READ.
+    A duplicate geometry returns no row instead of raising, with one exception: a
+    concurrent loser can trip the registry primary key (23505), which the service
+    retries once. The final SELECT prefers the STORED registry geoid: on a drifted row it
+    can differ from the derived one, and the returned geoid must resolve.
 
-    Dual-violation precedence: when a submission duplicates BOTH the geometry and
-    an existing external_id, the geometry arbiter wins — the registry leg runs
-    first and DOES NOTHING, so the place leg inserts no row and its external_id
-    index is never touched; the request yields the idempotent geometry result
-    (the incumbent geoid, 201) rather than the external_id 409. Pinned by
-    ``test_review_fixes.py::test_dual_geometry_and_external_id_duplicate_yields_incumbent_geoid``.
+    A loser whose snapshot predates the winner's commit does not see the incumbent's
+    collection; ``_resolve_incumbent`` re-reads it. If it is still missing
+    (``collection_slug=None``, genuine recipe drift), the service raises
+    ``RegistryConsistencyError`` (500).
+
+    When a submission duplicates BOTH a geometry and an external_id, the geometry wins:
+    the place leg inserts no row, so its external_id index is never touched and the
+    request yields the incumbent geoid (201), not the external_id 409.
     """
     params = {
         "collection_id": collection_id,
@@ -186,12 +155,6 @@ async def insert_place(
     if created:
         return InsertResult(geoid=geoid, created=True)
 
-    # Dedup loser: the geoid above is the deterministic incumbent geoid (derived
-    # in-statement, never null). Only the incumbent's collection can lag — NULL in
-    # the rare concurrent window where the statement's snapshot predates the winner's
-    # commit — so re-read it once. If it is still missing (genuine recipe drift)
-    # report the fact with collection_slug=None; the service decides the HTTP outcome
-    # (RegistryConsistencyError → structured 500).
     slug = row[2] if row[2] is not None else await _resolve_incumbent(session, geojson)
     return InsertResult(geoid=geoid, created=False, collection_slug=slug)
 

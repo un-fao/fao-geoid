@@ -6,10 +6,7 @@ bypasses every per-collection check; then the grant ladder
 for callers with no grant. ``public_read`` is inert and retained only for
 database/schema alignment.
 
-:func:`load_caller_grant` is the single grant lookup — it finds none (no
-query needed) for sysadmin / anonymous / unverified-email callers, who never carry
-a per-collection grant, and otherwise the caller's grant (recording the Keycloak
-``sub`` on first authorized access). The ``can_*`` predicates are pure.
+:func:`load_caller_grant` is the single grant lookup; the ``can_*`` predicates are pure.
 """
 
 from __future__ import annotations
@@ -79,12 +76,7 @@ async def load_caller_grant(
 
 
 def can_write(principal: Principal, collection: Collection, grant: CollectionGrant | None) -> bool:
-    """sysadmin OR an editor/owner grant OR a public_write collection → may write.
-
-    Preserves both legacy paths: anonymous-into-public_write and
-    authenticated-into-public_write. An authenticated non-grantee facing a
-    non-writable collection falls through to False → 403.
-    """
+    """sysadmin OR an editor/owner grant OR a public_write collection → may write."""
     return (
         principal.is_admin
         or (grant is not None and role_at_least(grant.role, Role.EDITOR))
@@ -98,11 +90,9 @@ def can_see_metadata(
     """sysadmin OR the feature's creator OR any grant (viewer+) → full metadata.
 
     Metadata visibility on caller-aware managed reads is membership-based and
-    ``public_read``-independent (client ruling 2026-07-09): everyone else gets the
-    geometry-only masked body. The public geoid resolver no longer calls this
-    predicate because its body is authentication-invariant. The non-null subject
-    guard is load-bearing — anonymous mints record ``created_by=None``, and an
-    anonymous caller (``subject=None``) must never match them.
+    ``public_read``-independent (client ruling): everyone else gets the geometry-only
+    masked body. The non-null subject guard is load-bearing — anonymous mints record
+    ``created_by=None``, and an anonymous caller (``subject=None``) must never match them.
     """
     return (
         principal.is_admin
