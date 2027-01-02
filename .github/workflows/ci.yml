@@ -19,10 +19,6 @@ jobs:
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    env:
-      # sys.monitoring core: the legacy C tracer misses async ASGI handlers, so
-      # without this the coverage number is badly under-reported (see conftest).
-      COVERAGE_CORE: sysmon
     steps:
       - uses: actions/checkout@v6
 
@@ -42,8 +38,6 @@ jobs:
       # ubuntu-latest provides a Docker daemon, so testcontainers spins an
       # ephemeral PostGIS (amd64, native) for the integration tests.
       - name: Tests (unit + integration) with coverage gate
-        env:
-          GEOID_DATABASE_URL: postgresql+asyncpg://geoid:geoid@localhost:5432/geoid
         run: >
           uv run pytest
           --cov=geoid
