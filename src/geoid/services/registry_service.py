@@ -8,6 +8,7 @@ are identical for both — anonymity is not a special case.
 from __future__ import annotations
 
 import logging
+import time
 from typing import Any
 
 from pydantic import ValidationError
@@ -241,8 +242,10 @@ async def create_places_bulk(
 
     accepted: list[BulkAccepted] = []
     rejected: list[BulkRejected] = []
+    validation_s = sql_s = 0.0
 
     for index, raw in enumerate(features):
+        started = time.perf_counter()
         try:
             feature = PlaceCreate.model_validate(raw)
         except ValidationError as exc:
@@ -250,6 +253,9 @@ async def create_places_bulk(
                 BulkRejected(index=index, reason="schema_invalid", detail=_validation_detail(exc))
             )
             continue
+        finally:
+            validated = time.perf_counter()
+            validation_s += validated - started
 
         outcome = await _mint_one(
             session,
@@ -259,8 +265,19 @@ async def create_places_bulk(
             index=index,
             feature=feature,
         )
+        sql_s += time.perf_counter() - validated
         (accepted if isinstance(outcome, BulkAccepted) else rejected).append(outcome)
 
+    # sql_ms covers the savepoints, inserts and retries, with the Python around them. The
+    # commit comes later, so a commit that fails still leaves this line.
+    logger.info(
+        "bulk upload: received=%d accepted=%d rejected=%d validation_ms=%.0f sql_ms=%.0f",
+        len(features),
+        len(accepted),
+        len(rejected),
+        validation_s * 1000,
+        sql_s * 1000,
+    )
     # get_session() owns the transaction boundary and commits on success (matching
     # create_place). Rejected rows left no trace — their per-feature SAVEPOINTs already
     # rolled back — so that commit persists only the accepted winners.
