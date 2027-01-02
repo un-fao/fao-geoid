@@ -126,6 +126,29 @@ def _lost_registry_race(exc: IntegrityError) -> bool:
     return True
 
 
+def _feature_rejection(
+    exc: DBAPIError, external_id: str | None, subject: str
+) -> GeometryInvalidError | ExternalIdTooLongError | None:
+    """What is wrong with the feature when its insert fails outside SQLSTATE class 23.
+
+    None leaves the error to the request's handler: an infra failure or programming/schema
+    drift (e.g. a missing SQL function, 42883) must stay loud, never pass for the client's
+    geometry. ``subject`` names the feature in the log.
+    """
+    if isinstance(exc, (OperationalError, InterfaceError)):
+        return None
+    sqlstate = sqlstate_of(exc)
+    backstop_message = _IDENTITY_BACKSTOP_MESSAGES.get(sqlstate)
+    if backstop_message is not None:
+        return GeometryInvalidError(backstop_message)
+    if is_external_id_too_long(exc, external_id):
+        return ExternalIdTooLongError()
+    if sqlstate in GEOJSON_PARSE_SQLSTATES:
+        logger.warning("%s rejected: ST_GeomFromGeoJSON parse failure", subject, exc_info=exc)
+        return GeometryInvalidError("unparseable GeoJSON geometry")
+    return None
+
+
 async def create_place(
     session: AsyncSession,
     *,
@@ -177,31 +200,17 @@ async def create_place(
         await session.refresh(collection)
         await _authorize_write(session, principal, collection)
         result = await place_repo.insert_place(session, **insert_kwargs)
-    except (OperationalError, InterfaceError):
-        raise  # genuine infra failure — never mask as a 422
     except DBAPIError as exc:
-        backstop_message = _IDENTITY_BACKSTOP_MESSAGES.get(sqlstate_of(exc))
-        if backstop_message is not None:
-            # DB backstop (the schema pre-check rejects these first): a valid
-            # geometry the identity lattice cannot represent (GD001 / 22003).
-            await session.rollback()
-            raise GeometryInvalidError(backstop_message) from exc
-        if is_external_id_too_long(exc, external_id):
-            raise ExternalIdTooLongError() from exc
-        if sqlstate_of(exc) not in GEOJSON_PARSE_SQLSTATES:
-            # Programming/schema drift (e.g. a missing SQL function, 42883) is NOT
-            # the client's geometry — re-raise for a loud 500, never a silent 422.
+        rejection = _feature_rejection(exc, external_id, "geometry")
+        if rejection is None:
             raise
-        # Malformed GeoJSON makes ST_GeomFromGeoJSON raise and aborts the tx.
-        logger.warning("geometry rejected: ST_GeomFromGeoJSON parse failure", exc_info=exc)
         await session.rollback()
-        raise GeometryInvalidError("unparseable GeoJSON geometry") from exc
+        raise rejection from exc
 
     if not result.created and result.collection_slug is None:
         # Genuine registry/recipe drift — the repo couldn't resolve the incumbent
         # place. A 201 whose geoid does not resolve would be worse than an error:
-        # surface a structured 500 instead.
-        logger.error("registry drift: dedup loser geoid=%s has no incumbent place", result.geoid)
+        # surface a structured 500 instead (its handler logs it).
         raise RegistryConsistencyError(result.geoid)
 
     ids = derive_identifiers(result.geoid, base_url=settings.base_url_clean)
@@ -314,38 +323,17 @@ async def _mint_one(
             result = await _attempt()
         except IntegrityError as retry_exc:
             return await _classify_integrity(session, index, external_id, geojson, retry_exc)
-    except (OperationalError, InterfaceError):
-        raise  # genuine infra failure — never mask as a rejected row
     except DBAPIError as exc:
-        backstop_message = _IDENTITY_BACKSTOP_MESSAGES.get(sqlstate_of(exc))
-        if backstop_message is not None:
-            # DB backstop, bulk twin: the SAVEPOINT already rolled back, so this
-            # is one rejected row, mirroring the single-row 422.
-            return BulkRejected(
-                index=index,
-                reason="invalid_geometry",
-                detail=backstop_message,
-                external_id=external_id,
-            )
-        if is_external_id_too_long(exc, external_id):
-            return BulkRejected(
-                index=index,
-                reason="schema_invalid",
-                detail=str(ExternalIdTooLongError()),
-                external_id=external_id,
-            )
-        if sqlstate_of(exc) not in GEOJSON_PARSE_SQLSTATES:
-            # Programming/schema drift — abort the batch loudly; a mislabelled
-            # per-feature invalid_geometry would hide a server-side outage.
+        # The SAVEPOINT already rolled back, so a bad feature is one rejected row; any
+        # other failure aborts the batch.
+        rejection = _feature_rejection(exc, external_id, f"bulk feature {index}")
+        if rejection is None:
             raise
-        # Malformed GeoJSON makes ST_GeomFromGeoJSON raise and aborts the statement.
-        logger.warning(
-            "bulk feature %d rejected: ST_GeomFromGeoJSON parse failure", index, exc_info=exc
-        )
+        is_id_too_long = isinstance(rejection, ExternalIdTooLongError)
         return BulkRejected(
             index=index,
-            reason="invalid_geometry",
-            detail="unparseable GeoJSON geometry",
+            reason="schema_invalid" if is_id_too_long else "invalid_geometry",
+            detail=str(rejection),
             external_id=external_id,
         )
 
