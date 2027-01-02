@@ -4,6 +4,22 @@ All notable changes to GeoID are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.14.2] - 2027-01-02
+
+One fix for clients that ask for JSON first. Every other request gets the same
+answer as before, apart from the version number in `/health`, `openapi.json`
+and the ETags. There is no migration.
+
+### Fixed
+- A client that ranks JSON above plain text now gets GeoJSON when it resolves a
+  place by geoid or by external id. Any `Accept` header that mentioned
+  `text/plain` used to select WKT, so the default header of axios
+  (`application/json, text/plain, */*`) returned WKT. GeoJSON now wins when a
+  JSON type has a higher weight than `text/plain`, or the same weight and comes
+  first. It also wins when `text/plain` has weight 0. `text/plain` alone or
+  listed first still gives WKT, and `?format=` and `?f=` still override the
+  header. If you sent such a header and want WKT, add `?format=wkt`.
+
 ## [0.14.1] - 2027-01-02
 
 A release of fixes. Valid requests get the same geoids, bodies and headers as
