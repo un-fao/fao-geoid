@@ -57,11 +57,10 @@ uv run pytest -m unit          # pure unit tests, no Docker
 uv run pytest -m integration   # ephemeral PostGIS via testcontainers (needs Docker)
 ```
 
-Coverage floor is **80%**. You **must** set `COVERAGE_CORE=sysmon` when measuring coverage —
-otherwise the legacy tracer under-reports the async ASGI handlers:
+Coverage floor is **80%**:
 
 ```bash
-COVERAGE_CORE=sysmon uv run pytest --cov=geoid --cov=fao_geoid --cov-report=term-missing --cov-fail-under=80
+uv run pytest --cov=geoid --cov=fao_geoid --cov-report=term-missing --cov-fail-under=80
 ```
 
 ## Lint / pre-commit
@@ -93,7 +92,7 @@ constraint: `api/errors.py` switches on constraint names, so a rename changes HT
 ```bash
 uv run --with pre-commit pre-commit run --all-files                                 # lint / format
 uv run alembic heads                                                                # exactly one head
-COVERAGE_CORE=sysmon uv run pytest --cov=geoid --cov=fao_geoid --cov-report=term-missing --cov-fail-under=80
+uv run pytest --cov=geoid --cov=fao_geoid --cov-report=term-missing --cov-fail-under=80
 ```
 
 ## Cutting a release
